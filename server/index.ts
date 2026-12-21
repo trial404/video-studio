@@ -1,5 +1,5 @@
 import { handleDiscoveryRoutes } from "./routes/discoveryRoutes";
-import { handleFinishSubRoutes } from "./routes/finishRoutes";
+import { handleFinishSubRoutes, handleWgpuStaticRoutes } from "./routes/finishRoutes";
 import { readJsonBody, sendJson } from "./routes/httpUtils";
 import fs from "node:fs";
 import http, { type IncomingMessage, type ServerResponse } from "node:http";
@@ -415,6 +415,11 @@ async function router(req: IncomingMessage, res: ServerResponse): Promise<void> 
     // Byte-Range Media server
     if ((method === "GET" || method === "HEAD") && pathname === "/media") {
       await handleMediaRequest(req, res, url.searchParams.get("path"));
+      return;
+    }
+
+    // Shared WGSL compute shaders & .cube LUT library
+    if (await handleWgpuStaticRoutes({ req, res, method, url, pathname })) {
       return;
     }
 

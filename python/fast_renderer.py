@@ -401,6 +401,32 @@ def resolve_proxy_safe_finishing(
     return grade, opt
 
 
+def resolve_proxy_safe_wgpu_finishing(
+    mode: str,
+    raw_wgpu_grade: Any,
+    raw_wgpu_optical: Any,
+) -> Tuple[Optional[Dict[str, Any]], Optional[Dict[str, Any]]]:
+    """
+    Hard Invariant #1 for WebGPU Metal Color & Optical Effects:
+    Proxies and preview slices ALWAYS strip both per-clip `wgpuGrade` and global `wgpuOptical`.
+    """
+    if mode != "master":
+        return None, None
+    from wgpu_params import is_active_wgpu_optical, is_identity_wgpu_grade
+
+    wgpu_grade = (
+        raw_wgpu_grade
+        if isinstance(raw_wgpu_grade, dict) and not is_identity_wgpu_grade(raw_wgpu_grade)
+        else None
+    )
+    wgpu_opt = (
+        raw_wgpu_optical
+        if isinstance(raw_wgpu_optical, dict) and is_active_wgpu_optical(raw_wgpu_optical)
+        else None
+    )
+    return wgpu_grade, wgpu_opt
+
+
 def build_cached_graphic_png(
     item: Dict[str, Any],
     assets: Dict[str, Any],
@@ -736,7 +762,13 @@ def cmd_render_fast(jargs: Dict[str, Any]) -> Dict[str, Any]:
     # Resolve proxy-safe optical finishing up front so we know whether poeticHook titles should defer post-glow
     raw_opt_cfg = jargs.get("opticalFinish") or meta.get("opticalFinish")
     _, opt_cfg = resolve_proxy_safe_finishing(mode, "none", raw_opt_cfg)
-    defer_poetic_hooks = bool(opt_cfg is not None and opt_cfg.get("keepTitlesCrisp", True))
+    raw_wgpu_opt_cfg = jargs.get("wgpuOptical") or meta.get("wgpuOptical")
+    _, wgpu_opt_cfg = resolve_proxy_safe_wgpu_finishing(mode, None, raw_wgpu_opt_cfg)
+    wgpu_lock = threading.Lock()
+    defer_poetic_hooks = bool(
+        (wgpu_opt_cfg is not None and wgpu_opt_cfg.get("keepTitlesCrisp", True))
+        or (wgpu_opt_cfg is None and opt_cfg is not None and opt_cfg.get("keepTitlesCrisp", True))
+    )
     deferred_hooks: List[Tuple[Dict[str, Any], float, float]] = []
     v3_track_check = next((t for t in tracks if t.get("id") == "V3_TITLES" and not t.get("muted") and t.get("visible") is not False), None)
     has_v3_titles = bool(v3_track_check and any(not it.get("muted") for it in (v3_track_check.get("items") or [])))
@@ -888,7 +920,12 @@ def cmd_render_fast(jargs: Dict[str, Any]) -> Dict[str, Any]:
                 fixed_png = work / f"pho_{idx:04d}.png"
                 im = ImageOps.exif_transpose(Image.open(raw_path)).convert("RGB")
                 # Hard Invariant #1: per-clip color grade runs ONLY on master exports, never proxies
-                if mode == "master" and isinstance(item.get("grade"), dict):
+                wgpu_photo_grade, _ = resolve_proxy_safe_wgpu_finishing(mode, item.get("wgpuGrade"), None)
+                if wgpu_photo_grade is not None:
+                    from wgpu_renderer import apply_wgpu_grade_to_image
+                    with wgpu_lock:
+                        im = apply_wgpu_grade_to_image(im, wgpu_photo_grade)
+                elif mode == "master" and isinstance(item.get("grade"), dict):
                     from optical_film import apply_clip_grade_bgr, is_identity_grade
                     if not is_identity_grade(item["grade"]):
                         import numpy as _np
@@ -991,7 +1028,14 @@ def cmd_render_fast(jargs: Dict[str, Any]) -> Dict[str, Any]:
             ]
             encode_h264_fast(cmd, out_seg, bitrate=bitrate, fps=fps)
             # Hard Invariant #1: per-clip color grade runs ONLY on master exports, never proxies
-            if mode == "master" and isinstance(item.get("grade"), dict):
+            wgpu_clip_grade, _ = resolve_proxy_safe_wgpu_finishing(mode, item.get("wgpuGrade"), None)
+            if wgpu_clip_grade is not None:
+                from wgpu_renderer import apply_wgpu_clip_grade_to_video
+                graded_seg = work / f"seg_{idx:04d}_wgpu_graded.mp4"
+                with wgpu_lock:
+                    apply_wgpu_clip_grade_to_video(out_seg, graded_seg, wgpu_clip_grade, fps=fps, bitrate=bitrate)
+                graded_seg.replace(out_seg)
+            elif mode == "master" and isinstance(item.get("grade"), dict):
                 from optical_film import apply_clip_grade_to_video, is_identity_grade
                 if not is_identity_grade(item["grade"]):
                     graded_seg = work / f"seg_{idx:04d}_graded.mp4"
@@ -1026,8 +1070,27 @@ def cmd_render_fast(jargs: Dict[str, Any]) -> Dict[str, Any]:
             check=True,
         )
 
-        # Optional LUT-accelerated 32-bit linear-light optical film finish pass (runs ONLY on master exports, never proxies)
-        if opt_cfg is not None:
+        # Optional global 32-bit linear-light optical film finish pass (runs ONLY on master exports, BEFORE crisp titles/subtitles)
+        if wgpu_opt_cfg is not None:
+            from wgpu_renderer import apply_wgpu_optical_to_video
+
+            emit_rich_progress(62, "WebGPU Metal optical film finish")
+            video_optical = work / "video_wgpu_optical.mp4"
+            apply_wgpu_optical_to_video(
+                video_concat,
+                video_optical,
+                wgpu_opt_cfg,
+                fps=fps,
+                bitrate=bitrate,
+                progress_cb=lambda f_done, f_tot: emit_rich_progress(
+                    62 + 10 * (f_done / max(1, f_tot)),
+                    f"WebGPU Optical Finish ({int(100 * f_done / max(1, f_tot))}%)",
+                ),
+            )
+            video_concat = video_optical
+            for hook_spec, h_off_s, h_dur_s in deferred_hooks:
+                overlay_poetic_hook(video_concat, hook_spec, width, height, fps, h_dur_s, bitrate, t_offset_s=h_off_s)
+        elif opt_cfg is not None:
             from optical_film import apply_optical_finish_to_video
 
             emit_rich_progress(62, f"Optical film finish ({opt_cfg.get('preset')})")

@@ -1,5 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  Activity,
+  AlertTriangle,
   ArrowLeft,
   Check,
   ChevronLeft,
@@ -8,208 +10,51 @@ import {
   Copy,
   Download,
   Eye,
+  Film,
   HardDrive,
+  Layers,
   Loader2,
+  Pause,
+  Pipette,
+  Play,
   RefreshCw,
   RotateCcw,
+  Sliders,
   Sparkles,
   SplitSquareHorizontal,
   ZoomIn,
   ZoomOut,
-  AlertTriangle,
 } from "lucide-react";
 import {
-  createDefaultClipGrade,
-  type ClipGrade,
-  type OpticalFinishConfig,
+  createDefaultWgpuClipGrade,
+  type FinishClipInfo,
+  type FinishConformResult,
   type PhotoClipItem,
   type VideoClipItem,
+  type WgpuClipGrade,
+  type WgpuMaskLayer,
+  type WgpuOpticalConfig,
 } from "@shared/schema";
 import { useStudioStore } from "../../state/useStudioStore";
-import { ColorWheelControl } from "./ColorWheelControl";
-import { evalCombinedToneCurveY, ToneCurveControl } from "./ToneCurveControl";
-import type { FinishClipInfo, FinishConformResult } from "../../../server/finishService";
+import {
+  createRemapSlot,
+  drawScopeCanvases,
+  isWgpuGradeModified,
+  isWgpuOpticalActive,
+  normalizeWgpuClipGrade,
+  normalizeWgpuOptical,
+  parseCubeText,
+  rgbToHueSat,
+  WebGpuEffectsEngine,
+  type WgpuCombinedParams,
+  type WgpuViewState,
+} from "./wgpuEngine";
+import { PrimaryGradePanel } from "./PrimaryGradePanel";
+import { PieSliceRemapPanel } from "./PieSliceRemapPanel";
+import { MasksPanel, type MaskJobStatus } from "./MasksPanel";
+import { OpticalFilmPanel } from "./OpticalFilmPanel";
 
-const DEFAULT_OPTICAL: OpticalFinishConfig = {
-  preset: "off",
-  coolTint: 0.0,
-  halationStrength: 0.0,
-  softness: 0.0,
-  grainStrength: 0.0,
-  keepTitlesCrisp: true,
-};
-
-const HSL_BANDS: Array<{
-  key: keyof ClipGrade["hsl"];
-  label: string;
-  baseHue: number;
-  swatch: string;
-}> = [
-  { key: "red", label: "Red", baseHue: 0, swatch: "#ff453a" },
-  { key: "orange", label: "Orange", baseHue: 30, swatch: "#ff9f0a" },
-  { key: "yellow", label: "Yellow", baseHue: 60, swatch: "#ffd60a" },
-  { key: "green", label: "Green", baseHue: 120, swatch: "#32d74b" },
-  { key: "blue", label: "Blue / Cyan", baseHue: 215, swatch: "#32ade6" },
-  { key: "purple", label: "Purple / Mag", baseHue: 290, swatch: "#bf5af2" },
-];
-
-function hueGradientCss(baseHue: number): string {
-  const stops: string[] = [];
-  for (let i = 0; i <= 6; i++) {
-    const offset = -60 + i * 20;
-    const h = (baseHue + offset + 360) % 360;
-    stops.push(`hsl(${h}, 92%, 54%) ${Math.round((i / 6) * 100)}%`);
-  }
-  return `linear-gradient(to right, ${stops.join(", ")})`;
-}
-
-function satGradientCss(baseHue: number, hueOffset: number): string {
-  const shiftedHue = (baseHue + hueOffset + 360) % 360;
-  return `linear-gradient(to right, #4a4f5c 0%, hsl(${shiftedHue}, 50%, 50%) 50%, hsl(${shiftedHue}, 95%, 54%) 100%)`;
-}
-
-function isGradeModified(g?: ClipGrade | null): boolean {
-  if (!g) return false;
-  const eps = 0.004;
-  if (
-    Math.abs(g.dehaze) > eps ||
-    Math.abs(g.exposure) > eps ||
-    Math.abs(g.contrast) > eps ||
-    Math.abs(g.saturation) > eps ||
-    Math.abs(g.temp) > eps ||
-    Math.abs(g.tint) > eps
-  ) {
-    return true;
-  }
-  for (const w of [g.shadows, g.midtones, g.highlights, g.master]) {
-    if (Math.abs(w.x) > eps || Math.abs(w.y) > eps || Math.abs(w.luma) > eps) return true;
-  }
-  if (g.toneCurve) {
-    if (
-      Math.abs(g.toneCurve.highlights) > eps ||
-      Math.abs(g.toneCurve.lights) > eps ||
-      Math.abs(g.toneCurve.darks) > eps ||
-      Math.abs(g.toneCurve.shadows) > eps
-    ) {
-      return true;
-    }
-    if (g.toneCurve.points?.some((p) => Math.abs(p.y - p.x) > 0.003)) {
-      return true;
-    }
-  }
-  for (const b of Object.values(g.hsl)) {
-    if (Math.abs(b.hue) > 0.2 || Math.abs(b.sat) > eps) return true;
-  }
-  return false;
-}
-
-function normalizeGrade(raw?: Partial<ClipGrade> | null): ClipGrade {
-  const def = createDefaultClipGrade();
-  if (!raw) return def;
-  return {
-    shadows: { ...def.shadows, ...(raw.shadows ?? {}) },
-    midtones: { ...def.midtones, ...(raw.midtones ?? {}) },
-    highlights: { ...def.highlights, ...(raw.highlights ?? {}) },
-    master: { ...def.master, ...(raw.master ?? {}) },
-    toneCurve: { ...def.toneCurve, ...(raw.toneCurve ?? {}) },
-    hsl: {
-      red: { ...def.hsl.red, ...(raw.hsl?.red ?? {}) },
-      orange: { ...def.hsl.orange, ...(raw.hsl?.orange ?? {}) },
-      yellow: { ...def.hsl.yellow, ...(raw.hsl?.yellow ?? {}) },
-      green: { ...def.hsl.green, ...(raw.hsl?.green ?? {}) },
-      blue: { ...def.hsl.blue, ...(raw.hsl?.blue ?? {}) },
-      purple: { ...def.hsl.purple, ...(raw.hsl?.purple ?? {}) },
-    },
-    dehaze: raw.dehaze ?? 0,
-    exposure: raw.exposure ?? 0,
-    contrast: raw.contrast ?? 0,
-    saturation: raw.saturation ?? 0,
-    temp: raw.temp ?? 0,
-    tint: raw.tint ?? 0,
-  };
-}
-
-function GradientSlider({
-  label,
-  value,
-  min,
-  max,
-  step = 0.01,
-  display,
-  trackGradient,
-  showCenterTick = true,
-  accentLabel = false,
-  onInteract,
-  onChange,
-}: {
-  label: string;
-  value: number;
-  min: number;
-  max: number;
-  step?: number;
-  display?: string;
-  trackGradient?: string;
-  showCenterTick?: boolean;
-  accentLabel?: boolean;
-  onInteract?: (active: boolean) => void;
-  onChange: (val: number, isDragging: boolean) => void;
-}) {
-  const pct = Math.max(0, Math.min(100, ((value - min) / (max - min)) * 100));
-  const neutral = min < 0 ? 0 : min;
-  const modified = Math.abs(value - neutral) > 0.004;
-
-  return (
-    <div className="space-y-1">
-      <div className="flex items-center justify-between text-[11px]">
-        <span className={accentLabel ? "font-semibold text-studio-marigold" : "text-slate-300"}>{label}</span>
-        <span className={`font-mono text-[10px] ${modified ? "text-studio-marigold" : "text-slate-500"}`}>
-          {display ?? `${value >= 0 ? "+" : ""}${Math.round(value * 100)}`}
-        </span>
-      </div>
-      <div className="relative h-4 flex items-center">
-        <div
-          className="w-full h-2 rounded-full border border-white/10 shadow-inner"
-          style={{
-            background:
-              trackGradient ??
-              "linear-gradient(to right, #1f2430 0%, #3a4152 50%, #647087 100%)",
-          }}
-        />
-        {showCenterTick && min < 0 && max > 0 && (
-          <div className="pointer-events-none absolute left-1/2 top-0.5 bottom-0.5 w-px bg-white/40" />
-        )}
-        <input
-          type="range"
-          min={min}
-          max={max}
-          step={step}
-          value={value}
-          onDoubleClick={() => onChange(neutral, false)}
-          onPointerDown={() => onInteract?.(true)}
-          onChange={(e) => {
-            onInteract?.(true);
-            onChange(Number(e.target.value), true);
-          }}
-          onPointerUp={(e) => {
-            onInteract?.(false);
-            onChange(Number((e.target as HTMLInputElement).value), false);
-          }}
-          onKeyUp={(e) => {
-            onInteract?.(false);
-            onChange(Number((e.target as HTMLInputElement).value), false);
-          }}
-          className="absolute inset-0 w-full opacity-0 cursor-pointer"
-        />
-        <div
-          style={{ left: `${pct}%` }}
-          className="pointer-events-none absolute -translate-x-1/2 w-3.5 h-3.5 rounded-full bg-white border-2 border-[#0D0E11] shadow-[0_0_6px_rgba(0,0,0,0.85)]"
-        />
-      </div>
-    </div>
-  );
-}
-
-type WheelViewTab = "3-way" | "master" | "shadows" | "midtones" | "highlights";
+type RackTab = "primary" | "remap" | "masks" | "film";
 
 export const FinishColorWorkspace: React.FC<{ isActive: boolean }> = ({ isActive }) => {
   const project = useStudioStore((s) => s.project);
@@ -220,64 +65,75 @@ export const FinishColorWorkspace: React.FC<{ isActive: boolean }> = ({ isActive
 
   const [conformData, setConformData] = useState<FinishConformResult | null>(null);
   const [conforming, setConforming] = useState(false);
-  const [conformProgress, setConformProgress] = useState<{ done: number; total: number; filename: string } | null>(
-    null
-  );
+  const [conformProgress, setConformProgress] = useState<{ done: number; total: number; filename: string } | null>(null);
   const [conformError, setConformError] = useState<string | null>(null);
   const [selectedClipId, setSelectedClipId] = useState<string | null>(null);
-  const [wheelTab, setWheelTab] = useState<WheelViewTab>("3-way");
-  const [localGrade, setLocalGrade] = useState<ClipGrade>(createDefaultClipGrade);
-  const [localOptical, setLocalOptical] = useState<OpticalFinishConfig>(DEFAULT_OPTICAL);
-  const [copiedGrade, setCopiedGrade] = useState<ClipGrade | null>(null);
+  const [clipConforming, setClipConforming] = useState(false);
 
-  const [isDragging, setIsDragging] = useState(false);
-  const [previewUrl, setPreviewUrl] = useState<string | null>(null);
-  const [previewLoading, setPreviewLoading] = useState(false);
-  const [previewMs, setPreviewMs] = useState<number | null>(null);
-  const [imgLoading, setImgLoading] = useState(false);
-  const [compareMode, setCompareMode] = useState<"graded" | "split" | "raw">("graded");
-  const [splitPct, setSplitPct] = useState(50);
+  const [rackTab, setRackTab] = useState<RackTab>("primary");
+  const [localClipGrade, setLocalClipGrade] = useState<WgpuClipGrade>(() => createDefaultWgpuClipGrade());
+  const [localOptical, setLocalOptical] = useState<WgpuOpticalConfig>(() => normalizeWgpuOptical(null));
+  const [clipboardGrade, setClipboardGrade] = useState<WgpuClipGrade | null>(null);
+  const [availableLuts, setAvailableLuts] = useState<string[]>([]);
   const [saving, setSaving] = useState(false);
   const [savedNotice, setSavedNotice] = useState(false);
 
-  // Preview Zoom & Pan state
+  // Viewer & WebGPU runtime state
+  const [gpuReady, setGpuReady] = useState(false);
+  const [gpuError, setGpuError] = useState<string | null>(null);
+  const [gpuLabel, setGpuLabel] = useState("Initializing WebGPU…");
+  const [compareMode, setCompareMode] = useState<"graded" | "split" | "raw">("graded");
+  const [splitX, setSplitX] = useState(0.5);
   const [zoom, setZoom] = useState(1);
-  const [pan, setPan] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
-  const panDragRef = useRef<{ startX: number; startY: number; origX: number; origY: number } | null>(null);
+  const [isPlaying, setIsPlaying] = useState(false);
+  const [currentTime, setCurrentTime] = useState(0);
+  const [duration, setDuration] = useState(0);
+  const [showScopes, setShowScopes] = useState(true);
+  const [eyedropperActive, setEyedropperActive] = useState(false);
+  const [clickSubjectLayerId, setClickSubjectLayerId] = useState<string | null>(null);
+  const [maskJob, setMaskJob] = useState<MaskJobStatus | null>(null);
 
-  // Lightroom Option/Cmd Clipping Mask state (Pure Whites & Pure Blacks)
-  const [modifierHeld, setModifierHeld] = useState(false);
-  const [activeToneSlider, setActiveToneSlider] = useState<"whites" | "blacks" | null>(null);
-  const [pinnedClipMask, setPinnedClipMask] = useState<"off" | "whites" | "blacks">("off");
-  const clipCanvasRef = useRef<HTMLCanvasElement | null>(null);
-  const rawImgRef = useRef<HTMLImageElement | null>(null);
-  const gradedImgRef = useRef<HTMLImageElement | null>(null);
-
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => setModifierHeld(e.altKey || e.metaKey);
-    const onBlur = () => setModifierHeld(false);
-    window.addEventListener("keydown", onKey);
-    window.addEventListener("keyup", onKey);
-    window.addEventListener("blur", onBlur);
-    return () => {
-      window.removeEventListener("keydown", onKey);
-      window.removeEventListener("keyup", onKey);
-      window.removeEventListener("blur", onBlur);
-    };
-  }, []);
-
-  const effectiveClipMask: "off" | "whites" | "blacks" =
-    modifierHeld && activeToneSlider
-      ? activeToneSlider
-      : pinnedClipMask;
-
-  const conformedSignatureRef = useRef<string>("");
-  const previewSeqRef = useRef(0);
-  const previewTimerRef = useRef<number | null>(null);
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+  const photoImgRef = useRef<HTMLImageElement | null>(null);
+  const lumaScopeRef = useRef<HTMLCanvasElement | null>(null);
+  const paradeScopeRef = useRef<HTMLCanvasElement | null>(null);
+  const engineRef = useRef<WebGpuEffectsEngine | null>(null);
+  const matteVideosRef = useRef<Map<string, HTMLVideoElement>>(new Map());
+  const conformedSigRef = useRef("");
   const saveTimerRef = useRef<number | null>(null);
+  const rafRef = useRef<number | null>(null);
+  const frameIdxRef = useRef(0);
+  const lutCacheRef = useRef<Map<string, ReturnType<typeof parseCubeText>>>(new Map());
+
+  const paramsRef = useRef<WgpuCombinedParams>({
+    grade: localClipGrade.grade,
+    lut: localClipGrade.lut,
+    masks: localClipGrade.masks,
+    optical: localOptical,
+  });
+  const viewRef = useRef<WgpuViewState>({ viewMode: 0, splitX: 0.5, zoom: 1, panX: 0, panY: 0 });
+  const showScopesRef = useRef(showScopes);
+  const activeSourceKindRef = useRef<"video" | "photo">("photo");
+
+  paramsRef.current = {
+    grade: localClipGrade.grade,
+    lut: localClipGrade.lut,
+    masks: localClipGrade.masks,
+    optical: localOptical,
+  };
+  viewRef.current = {
+    viewMode: compareMode === "graded" ? 0 : compareMode === "split" ? 1 : 2,
+    splitX,
+    zoom,
+    panX: 0,
+    panY: 0,
+  };
+  showScopesRef.current = showScopes;
 
   const v1Clips = useMemo(() => {
-    const v1 = project?.tracks.find((t) => t.id === "V1_MAIN");
+    if (!project) return [];
+    const v1 = project.tracks.find((t) => t.id === "V1_MAIN");
     return (v1?.items ?? [])
       .filter((it): it is VideoClipItem | PhotoClipItem => !it.muted && (it.type === "video" || it.type === "photo"))
       .sort((a, b) => a.startFrame - b.startFrame);
@@ -285,71 +141,156 @@ export const FinishColorWorkspace: React.FC<{ isActive: boolean }> = ({ isActive
 
   const v1CutSignature = useMemo(() => {
     if (!project) return "";
-    return (
-      project.projectId +
-      "::" +
-      v1Clips
-        .map(
-          (c) =>
-            `${c.id}:${c.assetId}:${c.type === "video" ? c.trimBeforeFrames : 0}:${c.durationInFrames}:${c.letterboxAspect ?? ""}`
-        )
-        .join("|")
-    );
+    return `${project.projectId}:${v1Clips
+      .map((c) => `${c.id}@${c.startFrame}+${c.durationInFrames}/${c.type === "video" ? c.trimBeforeFrames : 0}`)
+      .join("|")}`;
   }, [project, v1Clips]);
 
+  const activeClipInfo = useMemo(
+    () => conformData?.clips.find((c) => c.clipId === selectedClipId) ?? conformData?.clips[0] ?? null,
+    [conformData, selectedClipId]
+  );
+
+  const activeClipIndex = useMemo(() => {
+    if (!conformData || !activeClipInfo) return -1;
+    return conformData.clips.findIndex((c) => c.clipId === activeClipInfo.clipId);
+  }, [conformData, activeClipInfo]);
+
+  // Fetch available .cube LUTs once
+  useEffect(() => {
+    fetch("/api/luts")
+      .then((r) => r.json())
+      .then((d) => {
+        if (Array.isArray(d?.luts)) setAvailableLuts(d.luts);
+      })
+      .catch(() => {});
+  }, []);
+
+  // Render one frame through WebGPU (demand-driven: 0% GPU when paused!)
+  const renderOnce = useCallback((uploadSource: boolean) => {
+    const eng = engineRef.current;
+    if (!eng || !eng.device) return;
+    const vid = videoRef.current;
+    const img = photoImgRef.current;
+    let source: HTMLVideoElement | HTMLImageElement | null = null;
+    if (activeSourceKindRef.current === "video" && vid && vid.readyState >= 2 && vid.videoWidth > 0) {
+      source = vid;
+    } else if (img && img.complete && img.naturalWidth > 0) {
+      source = img;
+    }
+    if (!source) return;
+
+    const frameIdx =
+      source instanceof HTMLVideoElement
+        ? Math.max(0, Math.round(source.currentTime * 30))
+        : frameIdxRef.current;
+
+    // Sync AI matte video times when paused/seeking
+    if (uploadSource && source instanceof HTMLVideoElement) {
+      for (const mv of matteVideosRef.current.values()) {
+        if (mv.readyState >= 2 && Math.abs(mv.currentTime - source.currentTime) > 0.05) {
+          mv.currentTime = Math.min(mv.duration || source.currentTime, source.currentTime);
+        }
+      }
+    }
+
+    eng.renderSource(
+      source,
+      paramsRef.current,
+      frameIdx,
+      viewRef.current,
+      showScopesRef.current,
+      matteVideosRef.current,
+      uploadSource,
+      (scopeData) => {
+        if (showScopesRef.current) {
+          drawScopeCanvases(scopeData, eng.scopeCols, eng.scopeRows, lumaScopeRef.current, paradeScopeRef.current);
+        }
+      }
+    );
+  }, []);
+
+  // Initialize WebGPU engine once when tab becomes active and canvas mounts
+  useEffect(() => {
+    if (!isActive || !canvasRef.current || engineRef.current) return;
+    let cancelled = false;
+    const eng = new WebGpuEffectsEngine(canvasRef.current);
+    engineRef.current = eng;
+    eng
+      .init()
+      .then(() => {
+        if (cancelled) return;
+        setGpuReady(true);
+        setGpuError(null);
+        setGpuLabel(`Idle (0% GPU) · ${eng.adapterLabel}`);
+        renderOnce(true);
+      })
+      .catch((err) => {
+        if (cancelled) return;
+        setGpuError(err?.message || String(err));
+        setGpuReady(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [isActive, renderOnce]);
+
+  // Cleanup GPU device only on unmount
+  useEffect(() => {
+    return () => {
+      if (rafRef.current) cancelAnimationFrame(rafRef.current);
+      engineRef.current?.destroy();
+      engineRef.current = null;
+    };
+  }, []);
+
+  // Pause video automatically if user switches away from Tab 3 (strict 0% idle GPU)
+  useEffect(() => {
+    if (!isActive && videoRef.current && !videoRef.current.paused) {
+      videoRef.current.pause();
+      setIsPlaying(false);
+    }
+  }, [isActive]);
+
+  // Conform cut filmstrip (fast midpoint thumbnails; individual clips conform 1080p video on demand)
   const runConform = useCallback(async () => {
     if (!project) return;
     setConforming(true);
     setConformError(null);
-    setConformProgress({ done: 0, total: Math.max(1, v1Clips.length), filename: "Starting 1080p conform…" });
+    setConformProgress({ done: 0, total: Math.max(1, v1Clips.length), filename: "Scanning locked cut…" });
     try {
-      const res = await fetch(
-        `/api/projects/${encodeURIComponent(project.projectId)}/finish/conform?stream=1`,
-        {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ conformSlices: false, stream: true }),
-        }
-      );
-      if (!res.ok) {
-        const errJson = await res.json().catch(() => ({}));
-        throw new Error(errJson.error || res.statusText);
-      }
-
+      const res = await fetch(`/api/projects/${encodeURIComponent(project.projectId)}/finish/conform?stream=1`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ conformSlices: false, stream: true }),
+      });
+      if (!res.ok || !res.body) throw new Error(`Conform failed (${res.status})`);
+      const reader = res.body.getReader();
+      const decoder = new TextDecoder();
+      let buf = "";
       let finalResult: FinishConformResult | null = null;
-      if (res.body) {
-        const reader = res.body.getReader();
-        const dec = new TextDecoder();
-        let buf = "";
-        while (true) {
-          const { value, done } = await reader.read();
-          if (done) break;
-          buf += dec.decode(value, { stream: true });
-          const lines = buf.split("\n");
-          buf = lines.pop() ?? "";
-          for (const line of lines) {
-            const trimmed = line.trim();
-            if (!trimmed) continue;
-            const msg = JSON.parse(trimmed);
-            if (msg.type === "progress") {
-              setConformProgress({ done: msg.done, total: msg.total, filename: msg.filename });
-            } else if (msg.type === "error") {
-              throw new Error(msg.error || "Conform failed");
-            } else if (msg.type === "done") {
-              finalResult = msg.result as FinishConformResult;
-            }
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        buf += decoder.decode(value, { stream: true });
+        const lines = buf.split("\n");
+        buf = lines.pop() ?? "";
+        for (const ln of lines) {
+          if (!ln.trim()) continue;
+          const ev = JSON.parse(ln);
+          if (ev.type === "progress") {
+            setConformProgress({ done: ev.done, total: ev.total, filename: ev.filename });
+          } else if (ev.type === "done") {
+            finalResult = ev.result;
+          } else if (ev.type === "error") {
+            throw new Error(ev.error || "Conform failed");
           }
         }
-      } else {
-        finalResult = (await res.json()) as FinishConformResult;
       }
-
-      if (!finalResult) throw new Error("Conform finished without returning clips.");
+      if (!finalResult) throw new Error("Conform returned no result");
+      conformedSigRef.current = v1CutSignature;
       setConformData(finalResult);
-      conformedSignatureRef.current = v1CutSignature;
-      const optSrc = finalResult.opticalFinish ?? project.meta.opticalFinish;
-      setLocalOptical(optSrc ? { ...DEFAULT_OPTICAL, ...optSrc } : DEFAULT_OPTICAL);
-
+      setLocalOptical(normalizeWgpuOptical(finalResult.wgpuOptical ?? project.meta.wgpuOptical));
       const preferred =
         (selectedClipId && finalResult.clips.find((c) => c.clipId === selectedClipId)?.clipId) ||
         (selectedItemId && finalResult.clips.find((c) => c.clipId === selectedItemId)?.clipId) ||
@@ -366,171 +307,211 @@ export const FinishColorWorkspace: React.FC<{ isActive: boolean }> = ({ isActive
 
   useEffect(() => {
     if (!isActive || !project) return;
-    if (conformedSignatureRef.current !== v1CutSignature && !conforming) {
+    if (conformedSigRef.current !== v1CutSignature && !conforming) {
       void runConform();
     }
   }, [isActive, project, v1CutSignature, conforming, runConform]);
 
-  const activeClipInfo = useMemo(
-    () => conformData?.clips.find((c) => c.clipId === selectedClipId) ?? conformData?.clips[0] ?? null,
-    [conformData, selectedClipId]
-  );
-
-  // Render live 60fps Lightroom Clipping Mask directly onto HTML5 canvas overlay
-  useEffect(() => {
-    if (effectiveClipMask === "off") return;
-    const canvas = clipCanvasRef.current;
-    const srcImg = isDragging ? rawImgRef.current : (gradedImgRef.current ?? rawImgRef.current);
-    if (!canvas || !srcImg || !srcImg.complete || srcImg.naturalWidth === 0) return;
-
-    const maxH = 640;
-    const scale = Math.min(1, maxH / srcImg.naturalHeight);
-    const cw = Math.max(1, Math.round(srcImg.naturalWidth * scale));
-    const ch = Math.max(1, Math.round(srcImg.naturalHeight * scale));
-    if (canvas.width !== cw || canvas.height !== ch) {
-      canvas.width = cw;
-      canvas.height = ch;
-    }
-    const ctx = canvas.getContext("2d", { willReadFrequently: true });
-    if (!ctx) return;
-    ctx.drawImage(srcImg, 0, 0, cw, ch);
-    const imgData = ctx.getImageData(0, 0, cw, ch);
-    const d = imgData.data;
-
-    const lut = new Uint8Array(256);
-    if (isDragging) {
-      const expMult = Math.pow(2, localGrade.exposure * 0.75);
-      const contrMult = 1 + localGrade.contrast * 0.65;
-      const mLuma = localGrade.master.luma * 0.28;
-      for (let i = 0; i < 256; i++) {
-        let v = (i / 255) * expMult;
-        v = (v - 0.5) * contrMult + 0.5;
-        v = Math.max(0, Math.min(1, v));
-        v = evalCombinedToneCurveY(v, localGrade.toneCurve);
-        v = Math.max(0, Math.min(1, v + mLuma));
-        lut[i] = Math.round(v * 255);
-      }
-    } else {
-      for (let i = 0; i < 256; i++) lut[i] = i;
-    }
-
-    if (effectiveClipMask === "whites") {
-      for (let i = 0; i < d.length; i += 4) {
-        const r = lut[d[i]];
-        const g = lut[d[i + 1]];
-        const b = lut[d[i + 2]];
-        d[i] = r >= 251 ? 255 : 0;
-        d[i + 1] = g >= 251 ? 255 : 0;
-        d[i + 2] = b >= 251 ? 255 : 0;
-        d[i + 3] = 255;
-      }
-    } else {
-      for (let i = 0; i < d.length; i += 4) {
-        const r = lut[d[i]];
-        const g = lut[d[i + 1]];
-        const b = lut[d[i + 2]];
-        const cr = r <= 4;
-        const cg = g <= 4;
-        const cb = b <= 4;
-        if (!cr && !cg && !cb) {
-          d[i] = 255;
-          d[i + 1] = 255;
-          d[i + 2] = 255;
-        } else if (cr && cg && cb) {
-          d[i] = 0;
-          d[i + 1] = 0;
-          d[i + 2] = 0;
-        } else {
-          d[i] = cr ? 0 : 255;
-          d[i + 1] = cg ? 0 : 255;
-          d[i + 2] = cb ? 0 : 255;
-        }
-        d[i + 3] = 255;
-      }
-    }
-    ctx.putImageData(imgData, 0, 0);
-  }, [effectiveClipMask, isDragging, localGrade, previewUrl, activeClipInfo?.frameUrl]);
-
-  const activeClipIndex = useMemo(() => {
-    if (!conformData || !activeClipInfo) return -1;
-    return conformData.clips.findIndex((c) => c.clipId === activeClipInfo.clipId);
-  }, [conformData, activeClipInfo]);
-
+  // Sync local grade/optical when clip selection OR Undo/Redo revision changes
   useEffect(() => {
     if (!activeClipInfo) return;
     const liveItem = v1Clips.find((c) => c.id === activeClipInfo.clipId);
-    setLocalGrade(normalizeGrade(liveItem?.grade ?? activeClipInfo.grade));
-    setPreviewUrl(null);
-    setImgLoading(true);
-    setZoom(1);
-    setPan({ x: 0, y: 0 });
-  }, [activeClipInfo?.clipId]);
+    setLocalClipGrade(normalizeWgpuClipGrade(liveItem?.wgpuGrade ?? activeClipInfo.wgpuGrade));
+  }, [activeClipInfo?.clipId, project?.revision]);
 
   useEffect(() => {
     if (!project) return;
-    setLocalOptical(project.meta.opticalFinish ? { ...DEFAULT_OPTICAL, ...project.meta.opticalFinish } : DEFAULT_OPTICAL);
-  }, [project?.projectId]);
+    setLocalOptical(normalizeWgpuOptical(project.meta.wgpuOptical));
+  }, [project?.projectId, project?.revision]);
 
-  const isZoomed = zoom > 1.05;
+  // Load selected clip: show midpoint image immediately, then conform 1080p SDR slice on demand for live 60fps video!
+  useEffect(() => {
+    if (!activeClipInfo || !project || !isActive) return;
+    let cancelled = false;
+    setIsPlaying(false);
+    setCurrentTime(0);
+    setDuration(activeClipInfo.durationInFrames / Math.max(1, activeClipInfo.fps));
+    setZoom(1);
+    setEyedropperActive(false);
+    setClickSubjectLayerId(null);
 
-  const requestShaderPreview = useCallback(
-    async (clip: FinishClipInfo, grade: ClipGrade, optical: OpticalFinishConfig) => {
-      if (!project) return;
-      const hasOptical =
-        optical.preset !== "off" &&
-        (optical.halationStrength > 0.01 ||
-          optical.softness > 0.01 ||
-          optical.grainStrength > 0.01 ||
-          optical.coolTint > 0.01);
-      const needsShader = isGradeModified(grade) || hasOptical;
-      if (!needsShader) {
-        setPreviewUrl(clip.frameUrl);
-        setPreviewMs(0);
-        setPreviewLoading(false);
+    if (videoRef.current) {
+      videoRef.current.pause();
+    }
+
+    // Immediate crisp fallback image while video loads/conforms
+    activeSourceKindRef.current = "photo";
+    const img = photoImgRef.current;
+    if (img) {
+      img.crossOrigin = "anonymous";
+      img.onload = () => {
+        if (!cancelled && activeSourceKindRef.current === "photo") renderOnce(true);
+      };
+      img.src = activeClipInfo.frameUrl;
+    }
+
+    if (activeClipInfo.type !== "video") return;
+
+    const attachVideo = (url: string) => {
+      const vid = videoRef.current;
+      if (!vid || cancelled) return;
+      if (vid.dataset.loadedUrl === url) {
+        if (vid.readyState >= 2) {
+          activeSourceKindRef.current = "video";
+          renderOnce(true);
+        }
         return;
       }
-      const seq = ++previewSeqRef.current;
-      setPreviewLoading(true);
-      try {
-        const res = await fetch(`/api/projects/${encodeURIComponent(project.projectId)}/finish/preview-frame`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            clipId: clip.clipId,
-            framePngPath: clip.framePngPath,
-            grade,
-            opticalFinish: hasOptical ? optical : { ...optical, preset: "off" },
-            maxDim: isZoomed ? 1920 : 1280,
-          }),
-        });
-        const data = await res.json();
-        if (seq !== previewSeqRef.current) return;
-        if (res.ok && data.previewUrl) {
-          setPreviewUrl(data.previewUrl);
-          setPreviewMs(typeof data.elapsedMs === "number" ? data.elapsedMs : null);
-        }
-      } catch {
-        // retain previous preview
-      } finally {
-        if (seq === previewSeqRef.current) setPreviewLoading(false);
-      }
-    },
-    [project, isZoomed]
-  );
-
-  useEffect(() => {
-    if (!isActive || !activeClipInfo || isDragging) return;
-    if (previewTimerRef.current) window.clearTimeout(previewTimerRef.current);
-    previewTimerRef.current = window.setTimeout(() => {
-      void requestShaderPreview(activeClipInfo, localGrade, localOptical);
-    }, 90);
-    return () => {
-      if (previewTimerRef.current) window.clearTimeout(previewTimerRef.current);
+      vid.dataset.loadedUrl = url;
+      vid.src = url;
+      vid.load();
     };
-  }, [isActive, activeClipInfo, localGrade, localOptical, isDragging, isZoomed, requestShaderPreview]);
 
+    if (activeClipInfo.conformedUrl) {
+      attachVideo(activeClipInfo.conformedUrl);
+    } else {
+      setClipConforming(true);
+      fetch(`/api/projects/${encodeURIComponent(project.projectId)}/finish/conform-clip`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ clipId: activeClipInfo.clipId }),
+      })
+        .then((r) => r.json())
+        .then((res) => {
+          if (cancelled) return;
+          if (res?.ok && res.conformedUrl) {
+            setConformData((prev) =>
+              prev
+                ? {
+                    ...prev,
+                    clips: prev.clips.map((c) =>
+                      c.clipId === activeClipInfo.clipId
+                        ? { ...c, conformedPath: res.conformedPath, conformedUrl: res.conformedUrl, videoUrl: res.conformedUrl }
+                        : c
+                    ),
+                  }
+                : prev
+            );
+            attachVideo(res.conformedUrl);
+          } else if (activeClipInfo.videoUrl) {
+            attachVideo(activeClipInfo.videoUrl);
+          }
+        })
+        .catch(() => {
+          if (!cancelled && activeClipInfo.videoUrl) attachVideo(activeClipInfo.videoUrl);
+        })
+        .finally(() => {
+          if (!cancelled) setClipConforming(false);
+        });
+    }
+
+    return () => {
+      cancelled = true;
+    };
+  }, [activeClipInfo?.clipId, project?.projectId, isActive, renderOnce]);
+
+  // Load .cube LUT into GPU whenever selected LUT path changes
+  useEffect(() => {
+    const lutPath = localClipGrade.lut.path;
+    const eng = engineRef.current;
+    if (!gpuReady || !eng || !localClipGrade.lut.enabled || !lutPath) return;
+    const cached = lutCacheRef.current.get(lutPath);
+    if (cached) {
+      if (eng.lutInfo.loadedKey !== lutPath) {
+        eng.setLutData(lutPath, cached);
+      }
+      renderOnce(false);
+      return;
+    }
+    fetch(`/api/luts/${encodeURIComponent(lutPath)}`)
+      .then((r) => (r.ok ? r.text() : Promise.reject(new Error(`LUT ${r.status}`))))
+      .then((txt) => {
+        const parsed = parseCubeText(txt);
+        lutCacheRef.current.set(lutPath, parsed);
+        eng.setLutData(lutPath, parsed);
+        renderOnce(false);
+      })
+      .catch(() => {});
+  }, [gpuReady, localClipGrade.lut.enabled, localClipGrade.lut.path, renderOnce]);
+
+  // Load AI matte videos for any ai_matte layers on the active clip
+  useEffect(() => {
+    const map = matteVideosRef.current;
+    const activeIds = new Set<string>();
+    for (const m of localClipGrade.masks) {
+      if (m.type !== "ai_matte" || !m.matteUrl) continue;
+      activeIds.add(m.id);
+      const existing = map.get(m.id);
+      if (!existing || existing.dataset.srcUrl !== m.matteUrl) {
+        const mv = document.createElement("video");
+        mv.muted = true;
+        mv.playsInline = true;
+        mv.loop = true;
+        mv.crossOrigin = "anonymous";
+        mv.dataset.srcUrl = m.matteUrl;
+        mv.src = m.matteUrl;
+        mv.addEventListener("loadeddata", () => renderOnce(true));
+        mv.load();
+        map.set(m.id, mv);
+      }
+    }
+    for (const [id, mv] of map.entries()) {
+      if (!activeIds.has(id)) {
+        mv.pause();
+        mv.removeAttribute("src");
+        map.delete(id);
+      }
+    }
+  }, [localClipGrade.masks, renderOnce]);
+
+  // Re-render ONCE whenever params/view change while paused (zero idle GPU!)
+  useEffect(() => {
+    if (!gpuReady || isPlaying) return;
+    renderOnce(false);
+  }, [gpuReady, isPlaying, localClipGrade, localOptical, compareMode, splitX, zoom, showScopes, renderOnce]);
+
+  // Playback RAF loop (runs ONLY while <video> is actively playing)
+  useEffect(() => {
+    if (!isPlaying || !gpuReady) {
+      if (rafRef.current) cancelAnimationFrame(rafRef.current);
+      rafRef.current = null;
+      if (gpuReady && engineRef.current) {
+        const w = engineRef.current.width || 1080;
+        const h = engineRef.current.height || 1920;
+        setGpuLabel(`Idle (0% GPU) · ${w}×${h} WebGPU`);
+      }
+      return;
+    }
+    let lastTs = performance.now();
+    let frameCount = 0;
+    const tick = () => {
+      const vid = videoRef.current;
+      if (!vid || vid.paused) {
+        setIsPlaying(false);
+        return;
+      }
+      setCurrentTime(vid.currentTime);
+      renderOnce(true);
+      frameCount++;
+      const now = performance.now();
+      if (now - lastTs >= 500) {
+        const fps = Math.round((frameCount * 1000) / (now - lastTs));
+        setGpuLabel(`Playing · ${fps} fps · ${engineRef.current?.width || 1080}×${engineRef.current?.height || 1920} WebGPU`);
+        lastTs = now;
+        frameCount = 0;
+      }
+      rafRef.current = requestAnimationFrame(tick);
+    };
+    rafRef.current = requestAnimationFrame(tick);
+    return () => {
+      if (rafRef.current) cancelAnimationFrame(rafRef.current);
+      rafRef.current = null;
+    };
+  }, [isPlaying, gpuReady, renderOnce]);
+
+  // Persistence helpers via reversible StudioOps
   const persistClipGrade = useCallback(
-    (clipId: string, nextGrade: ClipGrade) => {
+    (clipId: string, next: WgpuClipGrade) => {
       if (saveTimerRef.current) window.clearTimeout(saveTimerRef.current);
       setSaving(true);
       saveTimerRef.current = window.setTimeout(async () => {
@@ -538,113 +519,212 @@ export const FinishColorWorkspace: React.FC<{ isActive: boolean }> = ({ isActive
           await applyOps(
             [
               {
-                op: "update_item",
+                op: "set_clip_wgpu_grade",
                 itemId: clipId,
-                patch: { grade: isGradeModified(nextGrade) ? nextGrade : undefined },
+                wgpuGrade: isWgpuGradeModified(next) ? next : null,
               },
             ],
-            `Color grade on ${clipId}`
+            `WebGPU grade on ${clipId}`
           );
           setSavedNotice(true);
-          window.setTimeout(() => setSavedNotice(false), 1200);
+          window.setTimeout(() => setSavedNotice(false), 1100);
         } finally {
           setSaving(false);
         }
-      }, 220);
+      }, 180);
     },
     [applyOps]
   );
 
-  const handleGradeChange = (nextGrade: ClipGrade, dragging: boolean) => {
-    setIsDragging(dragging);
-    setLocalGrade(nextGrade);
+  const handleClipGradeChange = (next: WgpuClipGrade, dragging: boolean) => {
+    setLocalClipGrade(next);
     if (!dragging && activeClipInfo) {
-      persistClipGrade(activeClipInfo.clipId, nextGrade);
+      persistClipGrade(activeClipInfo.clipId, next);
     }
   };
 
-  const handleOpticalChange = (nextOptical: OpticalFinishConfig, dragging: boolean) => {
-    const anyActive =
-      nextOptical.halationStrength > 0.01 ||
-      nextOptical.softness > 0.01 ||
-      nextOptical.grainStrength > 0.01 ||
-      nextOptical.coolTint > 0.01;
-    const normalized: OpticalFinishConfig = {
-      ...nextOptical,
-      preset: !anyActive
-        ? "off"
-        : nextOptical.preset === "off"
-          ? "pure_halation"
-          : nextOptical.preset,
-    };
-    setIsDragging(dragging);
-    setLocalOptical(normalized);
+  const handleOpticalChange = (next: WgpuOpticalConfig, dragging: boolean) => {
+    setLocalOptical(next);
     if (!dragging) {
       void applyOps(
-        [{ op: "set_optical_finish", opticalFinish: normalized }],
-        `Optical finish: ${normalized.preset}`
+        [{ op: "set_wgpu_optical", wgpuOptical: isWgpuOpticalActive(next) ? next : null }],
+        "Updated WebGPU optical finish"
       );
+      setSavedNotice(true);
+      window.setTimeout(() => setSavedNotice(false), 1100);
     }
   };
 
-  const applyToAllClips = async () => {
+  const applyGradeToAllClips = async () => {
     if (!v1Clips.length) return;
-    const gradeVal = isGradeModified(localGrade) ? localGrade : undefined;
+    const val = isWgpuGradeModified(localClipGrade) ? localClipGrade : null;
     await applyOps(
-      v1Clips.map((c) => ({
-        op: "update_item" as const,
-        itemId: c.id,
-        patch: { grade: gradeVal },
-      })),
-      `Applied color grade to all ${v1Clips.length} clips`
+      v1Clips.map((c) => ({ op: "set_clip_wgpu_grade" as const, itemId: c.id, wgpuGrade: val })),
+      `Applied WebGPU grade to all ${v1Clips.length} clips`
     );
     setSavedNotice(true);
     window.setTimeout(() => setSavedNotice(false), 1200);
   };
 
-  const dragCssFilter = useMemo(() => {
-    if (!isDragging) return undefined;
-    const bright = Math.max(
-      0.25,
-      Math.min(
-        2.2,
-        Math.pow(2, localGrade.exposure * 0.55) +
-          localGrade.master.luma * 0.35 +
-          (localGrade.toneCurve.lights + localGrade.toneCurve.highlights) * 0.12
-      )
-    );
-    const contr = Math.max(
-      0.4,
-      Math.min(
-        2.0,
-        1 +
-          localGrade.contrast * 0.55 +
-          localGrade.dehaze * 0.25 +
-          (localGrade.toneCurve.highlights - localGrade.toneCurve.shadows) * 0.2
-      )
-    );
-    const sat = Math.max(0, Math.min(2.2, 1 + localGrade.saturation + localGrade.dehaze * 0.14));
-    const sepia = Math.max(0, localGrade.temp * 0.28);
-    const hueDeg = localGrade.tint * 18 + localGrade.master.y * 12;
-    return `brightness(${bright.toFixed(3)}) contrast(${contr.toFixed(3)}) saturate(${sat.toFixed(3)}) sepia(${sepia.toFixed(3)}) hue-rotate(${hueDeg.toFixed(1)}deg)`;
-  }, [isDragging, localGrade]);
+  // Run Apple Vision ANE masker (auto-person or click-subject) with live NDJSON streaming
+  const runVisionMask = useCallback(
+    async (layerId: string, mode: "auto-person" | "click-subject", x = 0.5, y = 0.5) => {
+      if (!project || !activeClipInfo) return;
+      const clipPath = activeClipInfo.conformedPath || activeClipInfo.sourcePath;
+      setMaskJob({ running: true, stage: `Starting Apple Vision ANE (${mode})…`, pct: 4 });
+      try {
+        const res = await fetch(`/api/projects/${encodeURIComponent(project.projectId)}/finish/mask`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            clipPath,
+            mode,
+            x,
+            y,
+            startSec: 0,
+            fullClip: Boolean(activeClipInfo.conformedPath),
+            maxSec: activeClipInfo.conformedPath ? 0 : Math.ceil(activeClipInfo.durationInFrames / Math.max(1, activeClipInfo.fps)),
+          }),
+        });
+        if (!res.ok || !res.body) throw new Error(`Mask request failed (${res.status})`);
+        const reader = res.body.getReader();
+        const decoder = new TextDecoder();
+        let buf = "";
+        while (true) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          buf += decoder.decode(value, { stream: true });
+          const lines = buf.split("\n");
+          buf = lines.pop() ?? "";
+          for (const ln of lines) {
+            if (!ln.trim()) continue;
+            const ev = JSON.parse(ln);
+            if (ev.event === "status") {
+              setMaskJob({ running: true, stage: ev.stage, pct: 8 });
+            } else if (ev.event === "progress") {
+              setMaskJob({
+                running: true,
+                stage: `Tracking ${mode} (${ev.frame}/${ev.total} frames · ${ev.coveragePct}% cov)`,
+                pct: ev.pct ?? 50,
+                fps: ev.fps,
+              });
+            } else if (ev.event === "result" && ev.ok) {
+              setMaskJob(null);
+              const nextMasks: WgpuMaskLayer[] = paramsRef.current.masks.map((m) =>
+                m.id === layerId
+                  ? { ...m, type: "ai_matte", enabled: true, mattePath: ev.mattePath, matteUrl: ev.matteUrl }
+                  : m
+              );
+              const nextClipGrade: WgpuClipGrade = { ...localClipGrade, masks: nextMasks };
+              handleClipGradeChange(nextClipGrade, false);
+            } else if (ev.event === "error") {
+              setMaskJob({ running: false, stage: "", pct: 0, error: ev.error || "Vision masker failed" });
+            }
+          }
+        }
+      } catch (e: any) {
+        setMaskJob({ running: false, stage: "", pct: 0, error: e?.message || String(e) });
+      }
+    },
+    [project, activeClipInfo, localClipGrade]
+  );
+
+  // Canvas click handler for Eyedropper & Click-Subject
+  const handleCanvasClick = (e: React.MouseEvent<HTMLCanvasElement>) => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const rect = canvas.getBoundingClientRect();
+    const nx = Math.max(0, Math.min(1, (e.clientX - rect.left) / Math.max(1, rect.width)));
+    const ny = Math.max(0, Math.min(1, (e.clientY - rect.top) / Math.max(1, rect.height)));
+
+    if (clickSubjectLayerId) {
+      const targetLayer = clickSubjectLayerId;
+      setClickSubjectLayerId(null);
+      void runVisionMask(targetLayer, "click-subject", nx, ny);
+      return;
+    }
+
+    if (eyedropperActive) {
+      const src =
+        activeSourceKindRef.current === "video" && videoRef.current && videoRef.current.readyState >= 2
+          ? videoRef.current
+          : photoImgRef.current;
+      if (!src) return;
+      const sw = src instanceof HTMLVideoElement ? src.videoWidth : src.naturalWidth;
+      const sh = src instanceof HTMLVideoElement ? src.videoHeight : src.naturalHeight;
+      if (!sw || !sh) return;
+      const tmp = document.createElement("canvas");
+      tmp.width = 1;
+      tmp.height = 1;
+      const tctx = tmp.getContext("2d");
+      if (!tctx) return;
+      tctx.drawImage(src, Math.floor(nx * (sw - 1)), Math.floor(ny * (sh - 1)), 1, 1, 0, 0, 1, 1);
+      const px = tctx.getImageData(0, 0, 1, 1).data;
+      const { hue } = rgbToHueSat(px[0], px[1], px[2]);
+      const nextRemaps = [...localClipGrade.grade.remaps, createRemapSlot(hue)].slice(0, 10);
+      setEyedropperActive(false);
+      handleClipGradeChange({ ...localClipGrade, grade: { ...localClipGrade.grade, remaps: nextRemaps } }, false);
+    }
+  };
+
+  const togglePlay = () => {
+    const vid = videoRef.current;
+    if (!vid || activeSourceKindRef.current !== "video") return;
+    if (vid.paused) {
+      void vid.play().then(() => {
+        for (const mv of matteVideosRef.current.values()) {
+          mv.currentTime = vid.currentTime;
+          void mv.play().catch(() => {});
+        }
+        setIsPlaying(true);
+      });
+    } else {
+      vid.pause();
+      for (const mv of matteVideosRef.current.values()) mv.pause();
+      setIsPlaying(false);
+    }
+  };
 
   if (!project) {
     return (
       <div className="flex-1 flex items-center justify-center text-sm text-slate-400 bg-studio-bg">
-        Open a cut in Editor or Batch Factory to grade and finish in 1080p.
+        Open a cut in Editor or Batch Factory to grade and finish in 1080p WebGPU.
       </div>
     );
   }
 
-  const cutDirty = conformedSignatureRef.current !== "" && conformedSignatureRef.current !== v1CutSignature;
-  const shownAfterUrl = previewUrl || activeClipInfo?.frameUrl || "";
-  const conformPct = conformProgress
-    ? Math.round((conformProgress.done / Math.max(1, conformProgress.total)) * 100)
-    : 0;
+  const cutDirty = conformedSigRef.current !== "" && conformedSigRef.current !== v1CutSignature;
+  const conformPct = conformProgress ? Math.round((conformProgress.done / Math.max(1, conformProgress.total)) * 100) : 0;
 
   return (
     <div className="flex-1 min-w-0 min-h-0 flex flex-col bg-studio-bg text-slate-100 overflow-hidden">
+      {/* Hidden media elements feeding WebGPU textures */}
+      <video
+        ref={videoRef}
+        muted
+        loop
+        playsInline
+        crossOrigin="anonymous"
+        className="hidden"
+        onLoadedData={(e) => {
+          activeSourceKindRef.current = "video";
+          const v = e.currentTarget;
+          if (Number.isFinite(v.duration) && v.duration > 0) setDuration(v.duration);
+          renderOnce(true);
+          if (engineRef.current) {
+            setGpuLabel(`Idle (0% GPU) · ${v.videoWidth}×${v.videoHeight} WebGPU`);
+          }
+        }}
+        onCanPlay={() => {
+          if (activeSourceKindRef.current === "video") renderOnce(true);
+        }}
+        onSeeked={() => {
+          if (videoRef.current) setCurrentTime(videoRef.current.currentTime);
+          renderOnce(true);
+        }}
+      />
+      <img ref={photoImgRef} alt="" className="hidden" />
+
       {/* Top Action Bar */}
       <div className="shrink-0 bg-studio-panel border-b border-studio-border px-4 py-2 flex items-center justify-between gap-3 flex-wrap">
         <div className="flex items-center gap-2.5 min-w-0">
@@ -655,11 +735,14 @@ export const FinishColorWorkspace: React.FC<{ isActive: boolean }> = ({ isActive
             <ArrowLeft className="w-3.5 h-3.5" /> Editor
           </button>
           <div className="min-w-0">
-            <div className="text-xs font-semibold text-white truncate">
+            <div className="text-xs font-semibold text-white truncate flex items-center gap-2">
               Color &amp; FX Finish · {project.meta.title}
+              <span className="px-1.5 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/40 text-[9px] font-mono text-emerald-300">
+                {gpuError ? "WebGPU Error" : gpuLabel}
+              </span>
             </div>
             <div className="text-[10px] text-slate-400">
-              Native 1080×1920 finishing — proxies stay untouched; grades &amp; halation render on master export only.
+              Live 1080×1920 WebGPU Metal shaders — proxies stay untouched; grades &amp; film finish bake strictly on Master Export.
             </div>
           </div>
           {conformData && (
@@ -687,7 +770,7 @@ export const FinishColorWorkspace: React.FC<{ isActive: boolean }> = ({ isActive
             }`}
           >
             {conforming ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <RefreshCw className="w-3.5 h-3.5" />}
-            {conforming ? `Conforming ${conformPct}%…` : cutDirty ? "Re-Conform Changed Cut" : "Conform 1080p Frames"}
+            {conforming ? `Conforming ${conformPct}%…` : cutDirty ? "Re-Conform Cut" : "Refresh Cut"}
           </button>
           <button
             onClick={() => void runJob("render-video", { mode: "master" })}
@@ -698,36 +781,16 @@ export const FinishColorWorkspace: React.FC<{ isActive: boolean }> = ({ isActive
         </div>
       </div>
 
-      {/* Live Conform Progress Bar (visible whenever conforming 1080p frames) */}
-      {conforming && conformProgress && (
-        <div className="shrink-0 bg-[#12151E] border-b border-studio-marigold/40 px-4 py-2 space-y-1.5">
-          <div className="flex items-center justify-between text-[11px]">
-            <span className="text-studio-marigold font-medium flex items-center gap-2">
-              <Loader2 className="w-3.5 h-3.5 animate-spin" />
-              Conforming native 1080×1920 frames from ORICO ({conformProgress.done}/{conformProgress.total}) ·{" "}
-              <span className="font-mono text-slate-300">{conformProgress.filename}</span>
-            </span>
-            <span className="font-mono text-studio-marigold font-bold">{conformPct}%</span>
-          </div>
-          <div className="h-1.5 w-full rounded-full bg-studio-bg overflow-hidden">
-            <div
-              style={{ width: `${Math.max(4, conformPct)}%` }}
-              className="h-full bg-studio-marigold transition-all duration-150"
-            />
-          </div>
-        </div>
-      )}
-
       {/* Horizontal Locked-Cut Filmstrip */}
       <div className="shrink-0 bg-[#101218] border-b border-studio-border px-4 py-2 flex items-center gap-2 overflow-x-auto">
         {conformError && (
-          <div className="text-xs text-red-300 bg-red-500/10 border border-red-500/30 rounded px-2.5 py-1">
-            Conform failed: {conformError}
+          <div className="text-xs text-red-300 bg-red-500/10 border border-red-500/30 rounded px-2.5 py-1 flex items-center gap-1.5">
+            <AlertTriangle className="w-3.5 h-3.5" /> Conform failed: {conformError}
           </div>
         )}
         {conformData?.clips.map((c, idx) => {
           const liveItem = v1Clips.find((it) => it.id === c.clipId);
-          const graded = isGradeModified(liveItem?.grade ?? c.grade);
+          const graded = isWgpuGradeModified(liveItem?.wgpuGrade ?? c.wgpuGrade);
           const active = activeClipInfo?.clipId === c.clipId;
           return (
             <button
@@ -749,7 +812,7 @@ export const FinishColorWorkspace: React.FC<{ isActive: boolean }> = ({ isActive
                 </span>
                 {graded && (
                   <span
-                    title="Custom color grade active"
+                    title="WebGPU color grade active"
                     className="absolute top-1 right-1 w-2 h-2 rounded-full bg-studio-marigold shadow-[0_0_6px_#FFA526]"
                   />
                 )}
@@ -760,10 +823,11 @@ export const FinishColorWorkspace: React.FC<{ isActive: boolean }> = ({ isActive
         })}
       </div>
 
-      {/* Main Split: Left Live 1080p WYSIWYG Preview | Right Lightroom Color Controls */}
+      {/* Main Split: Left Live WebGPU Canvas & Scopes | Right Modular Control Rack */}
       <div className="flex-1 min-h-0 flex overflow-hidden">
-        {/* Left: 1080x1920 Frame Viewer */}
-        <div className="w-[40%] min-w-[330px] max-w-[520px] shrink-0 border-r border-studio-border bg-[#090A0D] flex flex-col">
+        {/* Left: WebGPU Canvas Viewer */}
+        <div className="w-[42%] min-w-[350px] max-w-[540px] shrink-0 border-r border-studio-border bg-[#090A0D] flex flex-col">
+          {/* Clip Nav & Compare Modes */}
           <div className="px-3 py-2 border-b border-studio-border flex items-center justify-between gap-2 text-[11px]">
             <div className="flex items-center gap-1 min-w-0">
               <button
@@ -774,23 +838,18 @@ export const FinishColorWorkspace: React.FC<{ isActive: boolean }> = ({ isActive
                 <ChevronLeft className="w-3.5 h-3.5" />
               </button>
               <span className="font-mono text-slate-200 px-1 truncate">
-                {activeClipInfo
-                  ? `#${activeClipIndex + 1}/${conformData?.clips.length ?? 0} · ${activeClipInfo.filename}`
-                  : "No clip"}
+                {activeClipInfo ? `#${activeClipIndex + 1}/${conformData?.clips.length ?? 0} · ${activeClipInfo.filename}` : "No clip"}
               </span>
               <button
                 disabled={!conformData || activeClipIndex >= conformData.clips.length - 1}
                 onClick={() =>
-                  conformData &&
-                  activeClipIndex < conformData.clips.length - 1 &&
-                  setSelectedClipId(conformData.clips[activeClipIndex + 1].clipId)
+                  conformData && activeClipIndex < conformData.clips.length - 1 && setSelectedClipId(conformData.clips[activeClipIndex + 1].clipId)
                 }
                 className="p-1 rounded bg-studio-panel border border-studio-border text-slate-300 disabled:opacity-30 hover:text-white"
               >
                 <ChevronRight className="w-3.5 h-3.5" />
               </button>
             </div>
-
             <div className="flex items-center gap-1 shrink-0">
               {(
                 [
@@ -808,643 +867,229 @@ export const FinishColorWorkspace: React.FC<{ isActive: boolean }> = ({ isActive
                       : "bg-studio-panel border-studio-border text-slate-300 hover:text-white"
                   }`}
                 >
-                  {m.icon}
-                  {m.label}
+                  {m.icon} {m.label}
                 </button>
               ))}
             </div>
           </div>
 
-          {/* Viewer Controls Row 2: Zoom (Fit / 2x / 3x / 4x) + Lightroom Clipping Mask Toggle */}
-          <div className="px-3 py-1.5 border-b border-studio-border bg-[#0E1016] flex items-center justify-between gap-2 text-[10px]">
-            <div className="flex items-center gap-1">
-              <button
-                type="button"
-                onClick={() => {
-                  const next = Math.max(1, Math.round((zoom - 0.5) * 10) / 10);
-                  setZoom(next);
-                  if (next <= 1) setPan({ x: 0, y: 0 });
-                }}
-                disabled={zoom <= 1}
-                title="Zoom Out"
-                className="p-1 rounded bg-studio-panel border border-studio-border text-slate-300 disabled:opacity-30 hover:text-white"
-              >
-                <ZoomOut className="w-3 h-3" />
-              </button>
-              {([1, 2, 3, 4] as const).map((z) => (
-                <button
-                  key={z}
-                  type="button"
-                  onClick={() => {
-                    setZoom(z);
-                    if (z === 1) setPan({ x: 0, y: 0 });
-                  }}
-                  className={`px-1.5 py-0.5 rounded font-mono border ${
-                    Math.abs(zoom - z) < 0.15
-                      ? "bg-studio-marigold text-black border-studio-marigold font-bold"
-                      : "bg-studio-panel border-studio-border text-slate-300 hover:text-white"
+          {/* Live WebGPU Canvas Container */}
+          <div className="flex-1 min-h-0 relative flex items-center justify-center p-2 overflow-hidden">
+            {gpuError ? (
+              <div className="max-w-xs text-center space-y-2 p-4 rounded-lg bg-red-500/10 border border-red-500/30 text-xs text-red-200">
+                <AlertTriangle className="w-5 h-5 mx-auto text-red-400" />
+                <div>{gpuError}</div>
+              </div>
+            ) : (
+              <div className="relative h-full max-w-full aspect-[9/16] flex items-center justify-center">
+                <canvas
+                  ref={canvasRef}
+                  onClick={handleCanvasClick}
+                  className={`max-h-full max-w-full w-auto h-full rounded border border-studio-border bg-black ${
+                    eyedropperActive || clickSubjectLayerId ? "cursor-crosshair ring-2 ring-studio-marigold" : ""
                   }`}
-                >
-                  {z === 1 ? "Fit" : `${z}×`}
-                </button>
-              ))}
-              <button
-                type="button"
-                onClick={() => setZoom((z) => Math.min(5, Math.round((z + 0.5) * 10) / 10))}
-                disabled={zoom >= 5}
-                title="Zoom In (or scroll wheel on image)"
-                className="p-1 rounded bg-studio-panel border border-studio-border text-slate-300 disabled:opacity-30 hover:text-white"
-              >
-                <ZoomIn className="w-3 h-3" />
-              </button>
-            </div>
-
-            <div className="flex items-center gap-1" title="Hold Option (⌥) while dragging Highlights/Shadows/Exposure, or pin clipping mask here">
-              <AlertTriangle className="w-3 h-3 text-slate-400" />
-              {(
-                [
-                  ["off", "Clip Off"],
-                  ["whites", "Whites"],
-                  ["blacks", "Blacks"],
-                ] as const
-              ).map(([id, label]) => (
-                <button
-                  key={id}
-                  type="button"
-                  onClick={() => setPinnedClipMask(id)}
-                  className={`px-1.5 py-0.5 rounded border ${
-                    effectiveClipMask === id && id !== "off"
-                      ? id === "whites"
-                        ? "bg-rose-500 text-white border-rose-400 font-semibold"
-                        : "bg-sky-500 text-black border-sky-300 font-semibold"
-                      : pinnedClipMask === id
-                        ? "bg-[#222633] text-slate-200 border-slate-500"
-                        : "bg-studio-panel border-studio-border text-slate-400 hover:text-slate-200"
-                  }`}
-                >
-                  {label}
-                </button>
-              ))}
-            </div>
-          </div>
-
-          <div className="flex-1 min-h-0 flex flex-col items-center justify-center p-3 gap-2 overflow-hidden">
-            {activeClipInfo ? (
-              <>
-                <div
-                  onWheel={(e) => {
-                    e.preventDefault();
-                    const delta = e.deltaY < 0 ? 0.35 : -0.35;
-                    setZoom((prev) => {
-                      const next = Math.max(1, Math.min(5, Math.round((prev + delta) * 100) / 100));
-                      if (next <= 1) setPan({ x: 0, y: 0 });
-                      return next;
-                    });
-                  }}
-                  onDoubleClick={() => {
-                    if (zoom > 1.05) {
-                      setZoom(1);
-                      setPan({ x: 0, y: 0 });
-                    } else {
-                      setZoom(2.5);
-                    }
-                  }}
-                  onPointerDown={(e) => {
-                    if (zoom <= 1.05 || e.button !== 0) return;
-                    e.preventDefault();
-                    panDragRef.current = { startX: e.clientX, startY: e.clientY, origX: pan.x, origY: pan.y };
-                    (e.currentTarget as HTMLDivElement).setPointerCapture(e.pointerId);
-                  }}
-                  onPointerMove={(e) => {
-                    if (!panDragRef.current) return;
-                    const dx = e.clientX - panDragRef.current.startX;
-                    const dy = e.clientY - panDragRef.current.startY;
-                    setPan({ x: panDragRef.current.origX + dx, y: panDragRef.current.origY + dy });
-                  }}
-                  onPointerUp={(e) => {
-                    if (!panDragRef.current) return;
-                    panDragRef.current = null;
-                    try {
-                      (e.currentTarget as HTMLDivElement).releasePointerCapture(e.pointerId);
-                    } catch {
-                      // ignore
-                    }
-                  }}
-                  className={`relative flex-1 min-h-0 max-h-full aspect-[9/16] bg-black rounded-lg overflow-hidden border border-studio-border shadow-2xl select-none ${
-                    zoom > 1.05 ? "cursor-grab active:cursor-grabbing" : "cursor-zoom-in"
-                  }`}
-                >
-                  {imgLoading && (
-                    <div className="absolute inset-0 z-20 flex flex-col items-center justify-center gap-2 bg-black/70 text-xs text-slate-300">
-                      <Loader2 className="w-5 h-5 animate-spin text-studio-marigold" />
-                      <span>Loading 1080p frame…</span>
-                    </div>
-                  )}
-
-                  {/* Zoomable & Pannable Inner Stage */}
-                  <div
-                    style={{
-                      transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoom})`,
-                      transformOrigin: "center center",
-                    }}
-                    className="absolute inset-0 w-full h-full transition-transform duration-75"
-                  >
-                    <img
-                      ref={rawImgRef}
-                      crossOrigin="anonymous"
-                      src={activeClipInfo.frameUrl}
-                      alt="Raw 1080p frame"
-                      onLoad={() => setImgLoading(false)}
-                      onError={() => setImgLoading(false)}
-                      className="absolute inset-0 w-full h-full object-contain pointer-events-none"
-                    />
-
-                    {compareMode !== "raw" && shownAfterUrl && (
-                      <img
-                        ref={gradedImgRef}
-                        crossOrigin="anonymous"
-                        src={shownAfterUrl}
-                        alt="Graded 1080p frame"
-                        onLoad={() => setImgLoading(false)}
-                        style={{
-                          filter: dragCssFilter,
-                          clipPath: compareMode === "split" ? `inset(0 0 0 ${splitPct}%)` : undefined,
-                        }}
-                        className="absolute inset-0 w-full h-full object-contain pointer-events-none"
-                      />
-                    )}
-
-                    {/* Lightroom Live Clipping Mask Overlay (Pure Whites on Black / Pure Blacks on White) */}
-                    {effectiveClipMask !== "off" && (
-                      <canvas
-                        ref={clipCanvasRef}
-                        className="absolute inset-0 w-full h-full object-contain pointer-events-none z-10"
-                      />
-                    )}
-                  </div>
-
-                  {compareMode === "split" && effectiveClipMask === "off" && (
-                    <>
-                      <div
-                        style={{ left: `${splitPct}%` }}
-                        className="pointer-events-none absolute inset-y-0 w-0.5 bg-studio-marigold shadow-[0_0_8px_#000] z-10"
-                      />
-                      <span className="pointer-events-none absolute top-2 left-2 px-1.5 py-0.5 rounded bg-black/75 text-[9px] font-mono text-slate-200 z-10">
-                        RAW 1080p
-                      </span>
-                      <span className="pointer-events-none absolute top-2 right-2 px-1.5 py-0.5 rounded bg-studio-marigold/90 text-[9px] font-mono font-semibold text-black z-10">
-                        GRADED + FX
-                      </span>
-                    </>
-                  )}
-
-                  {effectiveClipMask !== "off" && (
-                    <span
-                      className={`pointer-events-none absolute top-2 left-2 z-20 px-2 py-0.5 rounded text-[10px] font-bold shadow ${
-                        effectiveClipMask === "whites"
-                          ? "bg-rose-600 text-white"
-                          : "bg-sky-500 text-black"
-                      }`}
-                    >
-                      {effectiveClipMask === "whites"
-                        ? "CLIPPING MASK · PURE WHITES (≥251)"
-                        : "CLIPPING MASK · PURE BLACKS (≤4)"}
-                    </span>
-                  )}
-
-                  <div className="absolute bottom-2 left-2 right-2 z-20 flex items-center justify-between pointer-events-none">
-                    <span className="px-2 py-0.5 rounded bg-black/75 border border-white/10 text-[9px] font-mono text-slate-200 flex items-center gap-1.5">
-                      {previewLoading && <Loader2 className="w-2.5 h-2.5 animate-spin text-studio-marigold" />}
-                      {isDragging
-                        ? "Live drag preview…"
-                        : previewLoading
-                          ? `Rendering ${zoom > 1.05 ? "full 1920p" : "1080p"} shader…`
-                          : previewMs !== null && previewMs > 0
-                            ? `Exact Shader · ${previewMs}ms`
-                            : "Raw 1080p Frame"}
-                    </span>
-                    <span className="px-1.5 py-0.5 rounded bg-black/75 text-[9px] font-mono text-slate-300">
-                      {zoom > 1.05 ? `${zoom.toFixed(1)}× · Drag to Pan` : activeClipInfo.sourceKind === "orico_1080p" ? "ORICO" : "PROXY"}
-                    </span>
-                  </div>
-                </div>
-
-                {/* Split Wipe Slider underneath so zooming & panning never fight the split bar */}
+                />
                 {compareMode === "split" && (
-                  <div className="w-full max-w-[320px] flex items-center gap-2 text-[10px] text-slate-400">
-                    <span className="font-mono shrink-0">Raw</span>
-                    <input
-                      type="range"
-                      min={5}
-                      max={95}
-                      value={splitPct}
-                      onChange={(e) => setSplitPct(Number(e.target.value))}
-                      className="flex-1 h-1.5 accent-studio-marigold cursor-ew-resize"
-                    />
-                    <span className="font-mono text-studio-marigold shrink-0">Graded</span>
+                  <input
+                    type="range"
+                    min={0.05}
+                    max={0.95}
+                    step={0.005}
+                    value={splitX}
+                    onChange={(e) => setSplitX(Number(e.target.value))}
+                    aria-label="Split compare slider"
+                    className="absolute inset-x-0 bottom-3 mx-4 accent-amber-400"
+                  />
+                )}
+                {clipConforming && (
+                  <div className="absolute top-2 left-2 px-2 py-1 rounded bg-black/80 border border-studio-marigold/40 text-[10px] text-studio-marigold flex items-center gap-1.5">
+                    <Loader2 className="w-3 h-3 animate-spin" /> Conforming 1080p clip…
                   </div>
                 )}
-              </>
-            ) : (
-              <div className="text-xs text-slate-500">
-                {conforming ? "Conforming 1080p frames…" : "Click Conform 1080p Frames above to load clips."}
+                {(eyedropperActive || clickSubjectLayerId) && (
+                  <div className="absolute top-2 inset-x-2 text-center px-2 py-1 rounded bg-studio-marigold text-black text-[10px] font-semibold shadow">
+                    {clickSubjectLayerId
+                      ? "Click the subject to track with Apple Vision ANE"
+                      : "Click any color on the frame to sample a Pie-Slice swatch"}
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+
+          {/* Transport + Zoom + Scope Toggle */}
+          <div className="shrink-0 px-3 py-2 border-t border-studio-border bg-studio-panel/60 space-y-2">
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                disabled={activeClipInfo?.type !== "video"}
+                onClick={togglePlay}
+                className="p-1.5 rounded bg-studio-bg border border-studio-border text-slate-200 hover:border-studio-marigold disabled:opacity-35"
+              >
+                {isPlaying ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5" />}
+              </button>
+              <input
+                type="range"
+                min={0}
+                max={Math.max(0.1, duration)}
+                step={0.01}
+                value={currentTime}
+                disabled={activeClipInfo?.type !== "video"}
+                onChange={(e) => {
+                  const t = Number(e.target.value);
+                  setCurrentTime(t);
+                  if (videoRef.current) videoRef.current.currentTime = t;
+                }}
+                className="flex-1 accent-amber-400"
+              />
+              <span className="text-[10px] font-mono text-slate-400 w-16 text-right">
+                {currentTime.toFixed(1)}s/{duration.toFixed(1)}s
+              </span>
+              <button
+                type="button"
+                onClick={() => setZoom((z) => (z > 1.05 ? 1 : 2))}
+                title="Toggle 2× Zoom"
+                className="p-1 rounded bg-studio-bg border border-studio-border text-slate-300 hover:text-white"
+              >
+                {zoom > 1.05 ? <ZoomOut className="w-3.5 h-3.5" /> : <ZoomIn className="w-3.5 h-3.5" />}
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowScopes((s) => !s)}
+                title="Toggle GPU Scopes"
+                className={`p-1 rounded border ${
+                  showScopes ? "bg-studio-marigold/20 border-studio-marigold text-studio-marigold" : "bg-studio-bg border-studio-border text-slate-400"
+                }`}
+              >
+                <Activity className="w-3.5 h-3.5" />
+              </button>
+            </div>
+
+            {showScopes && (
+              <div className="grid grid-cols-2 gap-2">
+                <div className="bg-black border border-studio-border rounded p-1">
+                  <div className="text-[8px] font-mono uppercase text-slate-500 px-1">Luma Waveform</div>
+                  <canvas ref={lumaScopeRef} className="w-full h-16 block" />
+                </div>
+                <div className="bg-black border border-studio-border rounded p-1">
+                  <div className="text-[8px] font-mono uppercase text-slate-500 px-1">RGB Parade</div>
+                  <canvas ref={paradeScopeRef} className="w-full h-16 block" />
+                </div>
               </div>
             )}
           </div>
         </div>
 
-        {/* Right: Color Balance (Lightroom/DxO Wheels) + Tone Curve + Dehaze + Gradient HSL + Always-Visible Halation */}
-        <div className="flex-1 min-w-0 overflow-y-auto p-4 space-y-5">
-          {/* Per-Clip Action Header */}
-          <div className="flex items-center justify-between gap-2 flex-wrap border-b border-studio-border pb-3">
-            <div>
-              <div className="text-xs font-semibold text-white">
-                Per-Clip Color Grade {activeClipInfo ? `· ${activeClipInfo.filename}` : ""}
-              </div>
-              <div className="text-[10px] text-slate-400">
-                Double-click any wheel or slider to reset to neutral. Auto-saves to project.json.
-              </div>
+        {/* Right: Modular 4-Tab Control Rack */}
+        <div className="flex-1 min-w-0 flex flex-col overflow-hidden">
+          {/* Rack Sub-Tab Bar & Clip Grade Actions */}
+          <div className="shrink-0 px-4 py-2 border-b border-studio-border bg-studio-panel/60 flex items-center justify-between gap-2 flex-wrap">
+            <div className="flex items-center gap-1">
+              {(
+                [
+                  { id: "primary", label: "Primary & Curve", icon: <Sliders className="w-3.5 h-3.5" /> },
+                  { id: "remap", label: `Color Remap (${localClipGrade.grade.remaps.length})`, icon: <Pipette className="w-3.5 h-3.5" /> },
+                  { id: "masks", label: `Masks (${localClipGrade.masks.length})`, icon: <Layers className="w-3.5 h-3.5" /> },
+                  { id: "film", label: "LUT & Optical Film", icon: <Film className="w-3.5 h-3.5" /> },
+                ] as const
+              ).map((t) => (
+                <button
+                  key={t.id}
+                  type="button"
+                  onClick={() => setRackTab(t.id)}
+                  className={`px-2.5 py-1.5 rounded text-[11px] font-medium flex items-center gap-1.5 border ${
+                    rackTab === t.id
+                      ? "bg-studio-marigold text-black border-studio-marigold"
+                      : "bg-studio-bg border-studio-border text-slate-300 hover:text-white"
+                  }`}
+                >
+                  {t.icon} {t.label}
+                </button>
+              ))}
             </div>
-            <div className="flex items-center gap-1.5">
-              {saving && (
-                <span className="text-[10px] text-slate-400 flex items-center gap-1 mr-1">
-                  <Loader2 className="w-3 h-3 animate-spin" /> Saving
-                </span>
-              )}
-              {savedNotice && !saving && (
-                <span className="text-[10px] text-emerald-300 flex items-center gap-1 mr-1">
+
+            <div className="flex items-center gap-1.5 text-[10px]">
+              {saving && <Loader2 className="w-3 h-3 animate-spin text-studio-marigold" />}
+              {savedNotice && (
+                <span className="text-emerald-400 flex items-center gap-0.5 font-mono">
                   <Check className="w-3 h-3" /> Saved
                 </span>
               )}
               <button
-                onClick={() => setCopiedGrade(structuredClone(localGrade))}
-                className="px-2 py-1 rounded bg-studio-panel hover:bg-[#1E222B] border border-studio-border text-[10px] text-slate-200 flex items-center gap-1"
+                type="button"
+                onClick={() => setClipboardGrade(structuredClone(localClipGrade))}
+                className="px-2 py-1 rounded bg-studio-bg border border-studio-border text-slate-300 hover:text-white flex items-center gap-1"
               >
                 <Copy className="w-3 h-3" /> Copy
               </button>
               <button
-                disabled={!copiedGrade}
-                onClick={() => copiedGrade && handleGradeChange(structuredClone(copiedGrade), false)}
-                className="px-2 py-1 rounded bg-studio-panel hover:bg-[#1E222B] border border-studio-border text-[10px] text-slate-200 disabled:opacity-35 flex items-center gap-1"
+                type="button"
+                disabled={!clipboardGrade}
+                onClick={() => clipboardGrade && handleClipGradeChange(structuredClone(clipboardGrade), false)}
+                className="px-2 py-1 rounded bg-studio-bg border border-studio-border text-slate-300 hover:text-white disabled:opacity-35 flex items-center gap-1"
               >
                 <Clipboard className="w-3 h-3" /> Paste
               </button>
               <button
-                onClick={() => void applyToAllClips()}
-                className="px-2 py-1 rounded bg-studio-panel hover:bg-[#1E222B] border border-studio-border text-[10px] text-slate-200"
+                type="button"
+                onClick={() => void applyGradeToAllClips()}
+                className="px-2 py-1 rounded bg-studio-bg border border-studio-border text-slate-300 hover:border-studio-marigold/60 hover:text-studio-marigold"
               >
-                Apply to All ({v1Clips.length})
+                Apply All
               </button>
               <button
-                onClick={() => handleGradeChange(createDefaultClipGrade(), false)}
-                className="px-2 py-1 rounded bg-studio-panel hover:bg-red-500/15 border border-studio-border hover:border-red-500/40 text-[10px] text-slate-300 hover:text-red-300 flex items-center gap-1"
+                type="button"
+                onClick={() => handleClipGradeChange(createDefaultWgpuClipGrade(), false)}
+                className="px-2 py-1 rounded bg-studio-bg border border-studio-border text-slate-400 hover:text-red-300 flex items-center gap-1"
               >
-                <RotateCcw className="w-3 h-3" /> Reset
+                <RotateCcw className="w-3 h-3" /> Reset Clip
               </button>
             </div>
           </div>
 
-          {/* 1. Color Balance (Lightroom / Capture One Style Wheels with Master | 3-Way | Shadow | Midtone | Highlight Tabs) */}
-          <section className="bg-studio-panel/75 border border-studio-border rounded-lg p-3 space-y-3">
-            <div className="flex items-center justify-between gap-2 flex-wrap">
-              <h3 className="text-[11px] font-semibold uppercase tracking-wider text-slate-300">
-                1 · Color Balance
-              </h3>
-              <div className="inline-flex items-center rounded-md bg-studio-bg border border-studio-border p-0.5 text-[10px]">
-                {(
-                  [
-                    ["master", "Master"],
-                    ["3-way", "3-Way"],
-                    ["shadows", "Shadow"],
-                    ["midtones", "Midtone"],
-                    ["highlights", "Highlight"],
-                  ] as const
-                ).map(([id, label]) => (
-                  <button
-                    key={id}
-                    onClick={() => setWheelTab(id)}
-                    className={`px-2.5 py-1 rounded font-medium transition-colors ${
-                      wheelTab === id
-                        ? "bg-[#262A35] text-white shadow-sm"
-                        : "text-slate-400 hover:text-slate-200"
-                    }`}
-                  >
-                    {label}
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            {wheelTab === "3-way" ? (
-              <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5">
-                <ColorWheelControl
-                  label="Shadow"
-                  value={localGrade.shadows}
-                  onChange={(v, d) => handleGradeChange({ ...localGrade, shadows: v }, d)}
-                />
-                <ColorWheelControl
-                  label="Midtone"
-                  value={localGrade.midtones}
-                  onChange={(v, d) => handleGradeChange({ ...localGrade, midtones: v }, d)}
-                />
-                <ColorWheelControl
-                  label="Highlight"
-                  value={localGrade.highlights}
-                  onChange={(v, d) => handleGradeChange({ ...localGrade, highlights: v }, d)}
-                />
-              </div>
-            ) : (
-              <div className="max-w-[240px] mx-auto">
-                <ColorWheelControl
-                  size={140}
-                  label={
-                    wheelTab === "master"
-                      ? "Master (Overall Color Shift)"
-                      : wheelTab === "shadows"
-                        ? "Shadow"
-                        : wheelTab === "midtones"
-                          ? "Midtone"
-                          : "Highlight"
-                  }
-                  value={localGrade[wheelTab]}
-                  onChange={(v, d) => handleGradeChange({ ...localGrade, [wheelTab]: v }, d)}
-                />
-              </div>
+          {/* Active Rack Panel */}
+          <div className="flex-1 min-h-0 overflow-y-auto p-4">
+            {rackTab === "primary" && (
+              <PrimaryGradePanel
+                grade={localClipGrade.grade}
+                onChange={(nextGrade, d) => handleClipGradeChange({ ...localClipGrade, grade: nextGrade }, d)}
+              />
             )}
-          </section>
-
-          {/* 2. Tone Curve (Interactive Point Curve + Highlights/Lights/Darks/Shadows + Option Clipping Mask) */}
-          <ToneCurveControl
-            value={localGrade.toneCurve}
-            onRegionInteract={(region) => {
-              if (!region) setActiveToneSlider(null);
-              else if (region === "highlights" || region === "lights") setActiveToneSlider("whites");
-              else setActiveToneSlider("blacks");
-            }}
-            onChange={(tc, d) => handleGradeChange({ ...localGrade, toneCurve: tc }, d)}
-          />
-
-          {/* 3. Dehaze + Core Tone & White Balance */}
-          <section className="bg-studio-panel/75 border border-studio-border rounded-lg p-3 space-y-2.5">
-            <h3 className="text-[11px] font-semibold uppercase tracking-wider text-slate-300">
-              3 · Dehaze &amp; Core Tone
-            </h3>
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-x-5 gap-y-3">
-              <GradientSlider
-                label="Dehaze (Cut Alpine Haze / Add Mist)"
-                value={localGrade.dehaze}
-                min={-1}
-                max={1}
-                accentLabel
-                trackGradient="linear-gradient(to right, #9aa4b4 0%, #3a4152 50%, #111827 100%)"
-                onInteract={(a) => setActiveToneSlider(a ? "blacks" : null)}
-                onChange={(v, d) => handleGradeChange({ ...localGrade, dehaze: v }, d)}
+            {rackTab === "remap" && (
+              <PieSliceRemapPanel
+                grade={localClipGrade.grade}
+                eyedropperActive={eyedropperActive}
+                onToggleEyedropper={() => {
+                  setClickSubjectLayerId(null);
+                  setEyedropperActive((v) => !v);
+                }}
+                onChange={(nextGrade, d) => handleClipGradeChange({ ...localClipGrade, grade: nextGrade }, d)}
               />
-              <GradientSlider
-                label="Exposure"
-                value={localGrade.exposure}
-                min={-2}
-                max={2}
-                display={`${localGrade.exposure >= 0 ? "+" : ""}${localGrade.exposure.toFixed(2)} EV`}
-                trackGradient="linear-gradient(to right, #0f1116 0%, #565d6d 50%, #f1f5f9 100%)"
-                onInteract={(a) => setActiveToneSlider(a ? "whites" : null)}
-                onChange={(v, d) => handleGradeChange({ ...localGrade, exposure: v }, d)}
+            )}
+            {rackTab === "masks" && (
+              <MasksPanel
+                masks={localClipGrade.masks}
+                clickSubjectActive={Boolean(clickSubjectLayerId)}
+                maskJob={maskJob}
+                canRunAiMask={activeClipInfo?.type === "video"}
+                onChange={(nextMasks, d) => handleClipGradeChange({ ...localClipGrade, masks: nextMasks }, d)}
+                onRunAutoPerson={(layerId) => void runVisionMask(layerId, "auto-person")}
+                onToggleClickSubject={(layerId) => {
+                  setEyedropperActive(false);
+                  setClickSubjectLayerId((cur) => (cur === layerId ? null : layerId));
+                }}
               />
-              <GradientSlider
-                label="Contrast"
-                value={localGrade.contrast}
-                min={-1}
-                max={1}
-                trackGradient="linear-gradient(to right, #646b78 0%, #3d4350 50%, #090b10 100%)"
-                onChange={(v, d) => handleGradeChange({ ...localGrade, contrast: v }, d)}
+            )}
+            {rackTab === "film" && (
+              <OpticalFilmPanel
+                availableLuts={availableLuts}
+                lut={localClipGrade.lut}
+                optical={localOptical}
+                onLutChange={(nextLut, d) => handleClipGradeChange({ ...localClipGrade, lut: nextLut }, d)}
+                onOpticalChange={handleOpticalChange}
               />
-              <GradientSlider
-                label="Saturation"
-                value={localGrade.saturation}
-                min={-1}
-                max={1}
-                trackGradient="linear-gradient(to right, #525763 0%, #7d8594 45%, #f59e0b 75%, #ef4444 100%)"
-                onChange={(v, d) => handleGradeChange({ ...localGrade, saturation: v }, d)}
-              />
-              <GradientSlider
-                label="Temperature"
-                value={localGrade.temp}
-                min={-1}
-                max={1}
-                trackGradient="linear-gradient(to right, #38bdf8 0%, #cbd5e1 50%, #fbbf24 100%)"
-                onChange={(v, d) => handleGradeChange({ ...localGrade, temp: v }, d)}
-              />
-              <GradientSlider
-                label="Tint"
-                value={localGrade.tint}
-                min={-1}
-                max={1}
-                trackGradient="linear-gradient(to right, #34d399 0%, #cbd5e1 50%, #e879f9 100%)"
-                onChange={(v, d) => handleGradeChange({ ...localGrade, tint: v }, d)}
-              />
-            </div>
-          </section>
-
-          {/* 4. Selective 6-Color HSL with Live Hue Gradient & Hue-Linked Saturation Preview */}
-          <section className="bg-studio-panel/75 border border-studio-border rounded-lg p-3 space-y-2.5">
-            <h3 className="text-[11px] font-semibold uppercase tracking-wider text-slate-300">
-              4 · Selective Color HSL (Live Color Shift Preview)
-            </h3>
-            <div className="grid grid-cols-1 xl:grid-cols-2 gap-2.5">
-              {HSL_BANDS.map((band) => {
-                const val = localGrade.hsl[band.key];
-                const shiftedHue = (band.baseHue + val.hue + 360) % 360;
-                const updateBand = (patch: Partial<{ hue: number; sat: number }>, d: boolean) =>
-                  handleGradeChange(
-                    {
-                      ...localGrade,
-                      hsl: { ...localGrade.hsl, [band.key]: { ...val, ...patch } },
-                    },
-                    d
-                  );
-                return (
-                  <div
-                    key={band.key}
-                    className="bg-[#16181F] border border-studio-border/90 rounded-md px-3 py-2.5 space-y-2"
-                  >
-                    <div className="flex items-center justify-between">
-                      <span className="text-[11px] font-medium text-slate-200 flex items-center gap-1.5">
-                        <span
-                          className="w-2.5 h-2.5 rounded-full inline-block border border-white/25"
-                          style={{ backgroundColor: `hsl(${shiftedHue}, 90%, 54%)` }}
-                        />
-                        {band.label}
-                      </span>
-                      {(Math.abs(val.hue) > 0.2 || Math.abs(val.sat) > 0.004) && (
-                        <button
-                          onClick={() => updateBand({ hue: 0, sat: 0 }, false)}
-                          className="text-[9px] text-slate-400 hover:text-studio-marigold"
-                        >
-                          Reset
-                        </button>
-                      )}
-                    </div>
-                    <div className="space-y-2">
-                      <GradientSlider
-                        label="Hue"
-                        value={val.hue}
-                        min={-60}
-                        max={60}
-                        step={1}
-                        display={`${val.hue >= 0 ? "+" : ""}${Math.round(val.hue)}°`}
-                        trackGradient={hueGradientCss(band.baseHue)}
-                        onChange={(v, d) => updateBand({ hue: v }, d)}
-                      />
-                      <GradientSlider
-                        label="Saturation"
-                        value={val.sat}
-                        min={-1}
-                        max={1}
-                        trackGradient={satGradientCss(band.baseHue, val.hue)}
-                        onChange={(v, d) => updateBand({ sat: v }, d)}
-                      />
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-          </section>
-
-          {/* 5. Halation & Optical Film Glow (Always-Visible Intensity Sliders + Quick Presets) */}
-          <section className="bg-studio-panel/90 border border-studio-marigold/30 rounded-lg p-3.5 space-y-3">
-            <div className="flex items-center justify-between gap-2 flex-wrap">
-              <div>
-                <h3 className="text-[11px] font-semibold uppercase tracking-wider text-studio-marigold flex items-center gap-1.5">
-                  <Sparkles className="w-3.5 h-3.5" /> 5 · Halation &amp; Optical Film Glow (Project-Wide)
-                </h3>
-                <p className="text-[10px] text-slate-400">
-                  Drag any slider directly to dial highlight halation, T1.3 lens softness, and organic film grain on top of your grades.
-                </p>
-              </div>
-              <label className="flex items-center gap-1.5 text-[11px] text-slate-200 cursor-pointer select-none">
-                <input
-                  type="checkbox"
-                  checked={localOptical.keepTitlesCrisp ?? true}
-                  onChange={(e) =>
-                    handleOpticalChange({ ...localOptical, keepTitlesCrisp: e.target.checked }, false)
-                  }
-                  className="accent-studio-marigold"
-                />
-                Keep Titles Crisp Over Glow
-              </label>
-            </div>
-
-            {/* 1-Click Quick-Start Presets */}
-            <div className="grid grid-cols-2 md:grid-cols-4 gap-2">
-              {(
-                [
-                  {
-                    id: "off",
-                    label: "Off (Reset FX)",
-                    desc: "Zero glow · pure graded Rec.709",
-                    defaults: { coolTint: 0, softness: 0, halationStrength: 0, grainStrength: 0 },
-                  },
-                  {
-                    id: "pure_halation",
-                    label: "Pure Halation",
-                    desc: "Zero color shift · glow + T1.3",
-                    defaults: { coolTint: 0.0, softness: 0.95, halationStrength: 1.0, grainStrength: 0.85 },
-                  },
-                  {
-                    id: "natural_soft",
-                    label: "Natural Soft",
-                    desc: "Subtle cool shadow + bloom",
-                    defaults: { coolTint: 0.35, softness: 0.85, halationStrength: 0.8, grainStrength: 0.65 },
-                  },
-                  {
-                    id: "chungking_cool",
-                    label: "Chungking Cool",
-                    desc: "Cyan mist + strong 35mm glow",
-                    defaults: { coolTint: 1.0, softness: 1.0, halationStrength: 1.0, grainStrength: 0.9 },
-                  },
-                ] as const
-              ).map((p) => {
-                const active = localOptical.preset === p.id;
-                return (
-                  <button
-                    key={p.id}
-                    onClick={() =>
-                      handleOpticalChange(
-                        {
-                          ...localOptical,
-                          ...p.defaults,
-                          preset: p.id,
-                        },
-                        false
-                      )
-                    }
-                    className={`p-2 rounded-md border text-left transition-colors ${
-                      active
-                        ? "bg-studio-marigold/15 border-studio-marigold text-white"
-                        : "bg-studio-bg border-studio-border text-slate-300 hover:border-slate-500"
-                    }`}
-                  >
-                    <div className="text-[11px] font-semibold">{p.label}</div>
-                    <div className="text-[9px] text-slate-400 mt-0.5">{p.desc}</div>
-                  </button>
-                );
-              })}
-            </div>
-
-            {/* Always-Visible Continuous Sliders */}
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-x-5 gap-y-3 pt-1">
-              <GradientSlider
-                label="Halation / Deep Glow Strength"
-                value={localOptical.halationStrength}
-                min={0}
-                max={1.5}
-                showCenterTick={false}
-                accentLabel
-                display={`${Math.round(localOptical.halationStrength * 100)}%`}
-                trackGradient="linear-gradient(to right, #1e222b 0%, #b45309 60%, #fde68a 100%)"
-                onChange={(v, d) => handleOpticalChange({ ...localOptical, halationStrength: v }, d)}
-              />
-              <GradientSlider
-                label="T1.3 Lens Softness (Melt Sharpness)"
-                value={localOptical.softness}
-                min={0}
-                max={1.5}
-                showCenterTick={false}
-                display={`${Math.round(localOptical.softness * 100)}%`}
-                trackGradient="linear-gradient(to right, #1e222b 0%, #64748b 65%, #e2e8f0 100%)"
-                onChange={(v, d) => handleOpticalChange({ ...localOptical, softness: v }, d)}
-              />
-              <GradientSlider
-                label="Organic 35mm Film Grain"
-                value={localOptical.grainStrength}
-                min={0}
-                max={1.5}
-                showCenterTick={false}
-                display={`${Math.round(localOptical.grainStrength * 100)}%`}
-                trackGradient="linear-gradient(to right, #1e222b 0%, #525866 65%, #cbd5e1 100%)"
-                onChange={(v, d) => handleOpticalChange({ ...localOptical, grainStrength: v }, d)}
-              />
-              <GradientSlider
-                label="Cool Atmospheric Shadow Tint"
-                value={localOptical.coolTint}
-                min={0}
-                max={1.5}
-                showCenterTick={false}
-                display={`${Math.round(localOptical.coolTint * 100)}%`}
-                trackGradient="linear-gradient(to right, #1e222b 0%, #0284c7 65%, #7dd3fc 100%)"
-                onChange={(v, d) =>
-                  handleOpticalChange(
-                    {
-                      ...localOptical,
-                      coolTint: v,
-                      preset: v > 0.05 && localOptical.preset === "pure_halation" ? "natural_soft" : localOptical.preset,
-                    },
-                    d
-                  )
-                }
-              />
-            </div>
-          </section>
+            )}
+          </div>
         </div>
       </div>
     </div>

@@ -38,7 +38,7 @@ export function evalMonotonicPointCurve(x: number, points: ToneCurvePoint[]): nu
   }
   const tangents: number[] = new Array(n).fill(0);
   tangents[0] = slopes[0];
-  tangents[n - 1] = slopes[n - 1];
+  tangents[n - 1] = slopes[n - 2];
   for (let i = 1; i < n - 1; i++) {
     tangents[i] = slopes[i - 1] * slopes[i] <= 0 ? 0 : 0.5 * (slopes[i - 1] + slopes[i]);
   }

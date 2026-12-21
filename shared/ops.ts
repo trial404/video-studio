@@ -898,6 +898,43 @@ function applySingleOp(
           : "Cleared optical finish",
       };
     }
+
+    case "set_clip_wgpu_grade": {
+      const loc = findItemLocation(doc, op.itemId);
+      if (!loc) {
+        throw new Error(`Item not found: ${op.itemId}`);
+      }
+      if (loc.item.type !== "video" && loc.item.type !== "photo") {
+        throw new Error(`Item ${op.itemId} (${loc.item.type}) does not support wgpuGrade`);
+      }
+      const prevGrade = loc.item.wgpuGrade ? deepClone(loc.item.wgpuGrade) : null;
+      if (op.wgpuGrade === null) {
+        delete loc.item.wgpuGrade;
+      } else {
+        loc.item.wgpuGrade = deepClone(op.wgpuGrade);
+      }
+      return {
+        inverseOps: [{ op: "set_clip_wgpu_grade", itemId: op.itemId, wgpuGrade: prevGrade }],
+        summary: op.wgpuGrade
+          ? `Updated WebGPU grade on ${op.itemId}`
+          : `Cleared WebGPU grade on ${op.itemId}`,
+      };
+    }
+
+    case "set_wgpu_optical": {
+      const prevOptical = doc.meta.wgpuOptical ? deepClone(doc.meta.wgpuOptical) : null;
+      if (op.wgpuOptical === null) {
+        delete doc.meta.wgpuOptical;
+      } else {
+        doc.meta.wgpuOptical = deepClone(op.wgpuOptical);
+      }
+      return {
+        inverseOps: [{ op: "set_wgpu_optical", wgpuOptical: prevOptical }],
+        summary: op.wgpuOptical
+          ? "Updated WebGPU optical finish"
+          : "Cleared WebGPU optical finish",
+      };
+    }
   }
 }
 

@@ -2,40 +2,28 @@ import { createHash } from "node:crypto";
 import { spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
-import type { ClipGrade, MediaAsset, OpticalFinishConfig, PhotoClipItem, ProjectDocument, VideoClipItem } from "../shared/schema";
+import type {
+  ClipGrade,
+  FinishClipInfo,
+  FinishConformResult,
+  MediaAsset,
+  OpticalFinishConfig,
+  PhotoClipItem,
+  ProjectDocument,
+  VideoClipItem,
+} from "../shared/schema";
 import { isOricoMounted, projectStore } from "./projectStore";
-import { RAW_VIDEOS_ROOT, REPO_ROOT } from "./config";
+import { ALLOWED_MEDIA_ROOTS, RAW_VIDEOS_ROOT, REPO_ROOT } from "./config";
+
+export type { FinishClipInfo, FinishConformResult };
 
 const ORICO_VIDEOS_ROOT = RAW_VIDEOS_ROOT;
 const FINISH_CACHE_ROOT = path.join(REPO_ROOT, "data", "cache", "finish");
-
-export interface FinishClipInfo {
-  clipId: string;
-  assetId: string;
-  filename: string;
-  type: "video" | "photo";
-  startFrame: number;
-  durationInFrames: number;
-  trimBeforeFrames: number;
-  fps: number;
-  sourceKind: "orico_1080p" | "proxy_fallback";
-  sourcePath: string;
-  framePngPath: string;
-  frameUrl: string;
-  conformedPath?: string;
-  letterboxAspect?: number;
-  grade?: ClipGrade;
-}
-
-export interface FinishConformResult {
-  ok: true;
-  projectId: string;
-  oricoMounted: boolean;
-  oricoCount: number;
-  proxyFallbackCount: number;
-  clips: FinishClipInfo[];
-  opticalFinish?: OpticalFinishConfig;
-}
+const VISION_MASKER_SWIFT = path.join(REPO_ROOT, "python", "vision_masker.swift");
+const VISION_MASKER_BIN = path.join(REPO_ROOT, "data", "cache", "vision_masker");
+const HDR_TRANSFERS = new Set(["arib-std-b67", "smpte2084"]);
+const HDR_TONEMAP_VF =
+  "zscale=t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,tonemap=tonemap=hable:desat=0,zscale=t=bt709:m=bt709:r=tv";
 
 function safeId(raw: string): string {
   return raw.replace(/[^a-zA-Z0-9._-]/g, "_");
@@ -132,6 +120,58 @@ function buildCropVf(
   );
 }
 
+async function probeIsHdr(filePath: string): Promise<boolean> {
+  try {
+    const { stdout } = await runSpawn("ffprobe", [
+      "-v", "error", "-select_streams", "v:0",
+      "-show_entries", "stream=color_transfer",
+      "-of", "default=noprint_wrappers=1:nokey=1",
+      filePath,
+    ]);
+    return HDR_TRANSFERS.has(stdout.trim().toLowerCase());
+  } catch {
+    return false;
+  }
+}
+
+async function encodeSliceMp4(
+  sourcePath: string,
+  outPath: string,
+  startSec: number,
+  durSec: number,
+  fps: number,
+  vf: string,
+  isHdr: boolean
+): Promise<void> {
+  const fullVf = isHdr
+    ? `fps=${fps},${HDR_TONEMAP_VF},${vf},format=yuv420p`
+    : `fps=${fps},${vf},format=yuv420p`;
+  const baseArgs = [
+    "-y", "-v", "error",
+    "-ss", startSec.toFixed(4),
+    "-t", (durSec + 0.15).toFixed(4),
+    "-i", sourcePath,
+    "-t", durSec.toFixed(4),
+    "-an",
+    "-vf", fullVf,
+  ];
+  await runSpawn("ffmpeg", [
+    ...baseArgs,
+    "-c:v", "h264_videotoolbox", "-b:v", "14M", "-allow_sw", "1",
+    "-color_primaries", "bt709", "-color_trc", "bt709", "-colorspace", "bt709",
+    "-movflags", "+faststart",
+    outPath,
+  ]).catch(async () => {
+    await runSpawn("ffmpeg", [
+      ...baseArgs,
+      "-c:v", "libx264", "-preset", "veryfast", "-b:v", "14M",
+      "-color_primaries", "bt709", "-color_trc", "bt709", "-colorspace", "bt709",
+      "-movflags", "+faststart",
+      outPath,
+    ]);
+  });
+}
+
 async function runPool<T, R>(items: T[], concurrency: number, worker: (item: T) => Promise<R>): Promise<R[]> {
   const results: R[] = new Array(items.length);
   let cursor = 0;
@@ -182,6 +222,9 @@ export async function conformLockedCutForFinish(
     const midSec = (trimBefore + Math.floor(item.durationInFrames * 0.5)) / fps;
     const vf = buildCropVf(item, doc, width, height);
 
+    const isHdr = isPhoto ? false : await probeIsHdr(resolved.path);
+    const frameVf = isHdr ? `${HDR_TONEMAP_VF},${vf}` : vf;
+
     const hash = createHash("sha1")
       .update(
         JSON.stringify({
@@ -191,6 +234,7 @@ export async function conformLockedCutForFinish(
           dur: item.durationInFrames,
           vf,
           fps,
+          isHdr,
         })
       )
       .digest("hex")
@@ -223,7 +267,7 @@ export async function conformLockedCutForFinish(
           "-i",
           resolved.path,
           "-vf",
-          vf,
+          frameVf,
           "-frames:v",
           "1",
           framePngPath,
@@ -231,62 +275,16 @@ export async function conformLockedCutForFinish(
       }
     }
 
-    let conformedPath: string | undefined;
-    if (conformSlices && !isPhoto) {
-      conformedPath = path.join(projCacheDir, `${baseName}.mp4`);
-      if (!fs.existsSync(conformedPath) || fs.statSync(conformedPath).size < 2048) {
-        const startSec = trimBefore / fps;
-        const durSec = item.durationInFrames / fps;
-        await runSpawn("ffmpeg", [
-          "-y",
-          "-v",
-          "error",
-          "-ss",
-          startSec.toFixed(4),
-          "-t",
-          (durSec + 0.15).toFixed(4),
-          "-i",
-          resolved.path,
-          "-t",
-          durSec.toFixed(4),
-          "-an",
-          "-vf",
-          `fps=${fps},${vf},format=yuv420p`,
-          "-c:v",
-          "h264_videotoolbox",
-          "-b:v",
-          "14M",
-          "-movflags",
-          "+faststart",
-          conformedPath,
-        ]).catch(async () => {
-          await runSpawn("ffmpeg", [
-            "-y",
-            "-v",
-            "error",
-            "-ss",
-            startSec.toFixed(4),
-            "-t",
-            (durSec + 0.15).toFixed(4),
-            "-i",
-            resolved.path,
-            "-t",
-            durSec.toFixed(4),
-            "-an",
-            "-vf",
-            `fps=${fps},${vf},format=yuv420p`,
-            "-c:v",
-            "libx264",
-            "-preset",
-            "veryfast",
-            "-b:v",
-            "14M",
-            "-movflags",
-            "+faststart",
-            conformedPath!,
-          ]);
-        });
-      }
+    const sliceCandidate = path.join(projCacheDir, `${baseName}.mp4`);
+    let conformedPath: string | undefined =
+      !isPhoto && fs.existsSync(sliceCandidate) && fs.statSync(sliceCandidate).size >= 2048
+        ? sliceCandidate
+        : undefined;
+    if (conformSlices && !isPhoto && !conformedPath) {
+      const startSec = trimBefore / fps;
+      const durSec = item.durationInFrames / fps;
+      await encodeSliceMp4(resolved.path, sliceCandidate, startSec, durSec, fps, vf, isHdr);
+      conformedPath = sliceCandidate;
     }
 
     completedCount += 1;
@@ -296,6 +294,11 @@ export async function conformLockedCutForFinish(
       filename: asset.filename,
       clipId: item.id,
     });
+
+    const conformedUrl = conformedPath ? `/media?path=${encodeURIComponent(conformedPath)}` : undefined;
+    const videoUrl = isPhoto
+      ? undefined
+      : conformedUrl ?? `/media?path=${encodeURIComponent(resolved.path)}`;
 
     return {
       clipId: item.id,
@@ -311,8 +314,11 @@ export async function conformLockedCutForFinish(
       framePngPath,
       frameUrl: `/media?path=${encodeURIComponent(framePngPath)}`,
       conformedPath,
+      conformedUrl,
+      videoUrl,
       letterboxAspect: item.letterboxAspect ?? doc.meta.letterboxAspect,
       grade: item.grade,
+      wgpuGrade: item.wgpuGrade,
     };
   });
 
@@ -324,7 +330,99 @@ export async function conformLockedCutForFinish(
     proxyFallbackCount: clips.filter((c) => c.sourceKind === "proxy_fallback").length,
     clips,
     opticalFinish: doc.meta.opticalFinish,
+    wgpuOptical: doc.meta.wgpuOptical,
   };
+}
+
+/** Conform a single video clip's trimmed 1080p Rec.709 H.264 slice on-demand for live 60fps WebGPU grading. */
+export async function conformSingleClipForFinish(
+  projectId: string,
+  clipId: string
+): Promise<{ ok: true; clipId: string; conformedPath: string; conformedUrl: string; videoUrl: string; cached: boolean }> {
+  const doc = await projectStore.getProject(projectId);
+  if (!doc) throw new Error(`Project not found: ${projectId}`);
+  const v1 = doc.tracks.find((t) => t.id === "V1_MAIN");
+  const item = (v1?.items ?? []).find(
+    (it): it is VideoClipItem => it.id === clipId && it.type === "video"
+  );
+  if (!item) throw new Error(`Video clip not found on V1_MAIN: ${clipId}`);
+  const asset = doc.assets[item.assetId];
+  if (!asset) throw new Error(`Asset missing: ${item.assetId}`);
+
+  const projCacheDir = path.join(FINISH_CACHE_ROOT, safeId(doc.projectId));
+  await fs.promises.mkdir(projCacheDir, { recursive: true });
+  const fps = doc.meta.fps || 30;
+  const width = doc.meta.width || 1080;
+  const height = doc.meta.height || 1920;
+  const resolved = resolveOricoOriginal(doc, asset, false);
+  const stat = fs.existsSync(resolved.path) ? fs.statSync(resolved.path) : null;
+  const trimBefore = item.trimBeforeFrames ?? 0;
+  const vf = buildCropVf(item, doc, width, height);
+  const isHdr = await probeIsHdr(resolved.path);
+
+  const hash = createHash("sha1")
+    .update(
+      JSON.stringify({
+        src: resolved.path,
+        mtime: stat?.mtimeMs ?? 0,
+        trimBefore,
+        dur: item.durationInFrames,
+        vf,
+        fps,
+        isHdr,
+      })
+    )
+    .digest("hex")
+    .slice(0, 10);
+
+  const conformedPath = path.join(projCacheDir, `${safeId(item.id)}_${hash}.mp4`);
+  const cached = fs.existsSync(conformedPath) && fs.statSync(conformedPath).size >= 2048;
+  if (!cached) {
+    const startSec = trimBefore / fps;
+    const durSec = item.durationInFrames / fps;
+    await encodeSliceMp4(resolved.path, conformedPath, startSec, durSec, fps, vf, isHdr);
+  }
+  const conformedUrl = `/media?path=${encodeURIComponent(conformedPath)}`;
+  return { ok: true, clipId, conformedPath, conformedUrl, videoUrl: conformedUrl, cached };
+}
+
+let visionCompilePromise: Promise<string> | null = null;
+
+/** Lazily compiles python/vision_masker.swift into data/cache/vision_masker. */
+export async function ensureVisionMaskerBinary(): Promise<string> {
+  if (!fs.existsSync(VISION_MASKER_SWIFT)) {
+    throw new Error("Missing python/vision_masker.swift source");
+  }
+  const needsBuild =
+    !fs.existsSync(VISION_MASKER_BIN) ||
+    fs.statSync(VISION_MASKER_BIN).mtimeMs < fs.statSync(VISION_MASKER_SWIFT).mtimeMs;
+  if (!needsBuild) return VISION_MASKER_BIN;
+  if (!visionCompilePromise) {
+    visionCompilePromise = (async () => {
+      await fs.promises.mkdir(path.dirname(VISION_MASKER_BIN), { recursive: true });
+      await runSpawn("swiftc", ["-O", VISION_MASKER_SWIFT, "-o", VISION_MASKER_BIN]);
+      return VISION_MASKER_BIN;
+    })().finally(() => {
+      visionCompilePromise = null;
+    });
+  }
+  return visionCompilePromise;
+}
+
+export function resolveAllowedClipPath(rawPath: string): string {
+  const resolved = path.resolve(rawPath);
+  const allowed = ALLOWED_MEDIA_ROOTS.map((r) => path.resolve(r));
+  if (!allowed.some((root) => resolved === root || resolved.startsWith(root + path.sep))) {
+    throw new Error("clipPath outside allowed media roots");
+  }
+  if (!fs.existsSync(resolved)) {
+    throw new Error(`clipPath not found: ${resolved}`);
+  }
+  return resolved;
+}
+
+export function getFinishMattesDir(projectId: string): string {
+  return path.join(FINISH_CACHE_ROOT, safeId(projectId), "mattes");
 }
 
 export async function renderFinishPreviewFrame(

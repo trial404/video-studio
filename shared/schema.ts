@@ -1,4 +1,12 @@
 import { z } from "zod";
+import {
+  WgpuClipGradeSchema,
+  WgpuOpticalConfigSchema,
+  type WgpuClipGrade,
+  type WgpuOpticalConfig,
+} from "./wgpuSchema.js";
+
+export * from "./wgpuSchema.js";
 
 export const CANONICAL_TRACKS = [
   { id: "V3_TITLES", name: "V3 Titles", kind: "title" },
@@ -274,6 +282,7 @@ export const VideoClipItemSchema = BaseTimelineItemSchema.extend({
   letterboxAspect: z.number().nonnegative().optional(),
   gradeMode: GradeModeSchema.optional(),
   grade: ClipGradeSchema.optional(),
+  wgpuGrade: WgpuClipGradeSchema.optional(),
   poeticHook: PoeticHookSchema.optional(),
   whySelected: z.string().optional(),
 });
@@ -288,6 +297,7 @@ export const PhotoClipItemSchema = BaseTimelineItemSchema.extend({
   letterboxAspect: z.number().nonnegative().optional(),
   gradeMode: GradeModeSchema.optional(),
   grade: ClipGradeSchema.optional(),
+  wgpuGrade: WgpuClipGradeSchema.optional(),
   poeticHook: PoeticHookSchema.optional(),
   whySelected: z.string().optional(),
 });
@@ -637,7 +647,9 @@ export type StudioOp =
         audioFx?: AudioFxConfig | null;
       };
     }
-  | { op: "set_optical_finish"; opticalFinish: OpticalFinishConfig | null };
+  | { op: "set_optical_finish"; opticalFinish: OpticalFinishConfig | null }
+  | { op: "set_clip_wgpu_grade"; itemId: string; wgpuGrade: WgpuClipGrade | null }
+  | { op: "set_wgpu_optical"; wgpuOptical: WgpuOpticalConfig | null };
 
 export const EditorialReviewNoteSchema: z.ZodType<EditorialReviewNote, z.ZodTypeDef, unknown> = z.object({
   id: z.string().min(1),
@@ -793,6 +805,15 @@ export const StudioOpSchema: z.ZodType<StudioOp, z.ZodTypeDef, unknown> = z.disc
     op: z.literal("set_optical_finish"),
     opticalFinish: OpticalFinishConfigSchema.nullable(),
   }),
+  z.object({
+    op: z.literal("set_clip_wgpu_grade"),
+    itemId: z.string().min(1),
+    wgpuGrade: WgpuClipGradeSchema.nullable(),
+  }),
+  z.object({
+    op: z.literal("set_wgpu_optical"),
+    wgpuOptical: WgpuOpticalConfigSchema.nullable(),
+  }),
 ]);
 
 export const ConformedClipEntrySchema = z.object({
@@ -821,6 +842,7 @@ export const ProjectDocumentSchema = z.object({
     dualStemTrendingExport: z.boolean().optional(),
     conceptBriefPath: z.string().optional(),
     opticalFinish: OpticalFinishConfigSchema.optional(),
+    wgpuOptical: WgpuOpticalConfigSchema.optional(),
     colorStripManifestPath: z.string().optional(),
     gradedClipsByClipId: z.record(z.string(), ConformedClipEntrySchema).optional(),
   }),
@@ -844,6 +866,38 @@ export const ProjectDocumentSchema = z.object({
 });
 
 export type ProjectDocument = z.infer<typeof ProjectDocumentSchema>;
+
+export interface FinishClipInfo {
+  clipId: string;
+  assetId: string;
+  filename: string;
+  type: "video" | "photo";
+  startFrame: number;
+  durationInFrames: number;
+  trimBeforeFrames: number;
+  fps: number;
+  sourceKind: "orico_1080p" | "proxy_fallback";
+  sourcePath: string;
+  framePngPath: string;
+  frameUrl: string;
+  conformedPath?: string;
+  conformedUrl?: string;
+  videoUrl?: string;
+  letterboxAspect?: number;
+  grade?: ClipGrade;
+  wgpuGrade?: WgpuClipGrade;
+}
+
+export interface FinishConformResult {
+  ok: true;
+  projectId: string;
+  oricoMounted: boolean;
+  oricoCount: number;
+  proxyFallbackCount: number;
+  clips: FinishClipInfo[];
+  opticalFinish?: OpticalFinishConfig;
+  wgpuOptical?: WgpuOpticalConfig;
+}
 
 export interface CreateEmptyProjectParams {
   projectId: string;
