@@ -1,6 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
-  Activity,
   AlertTriangle,
   ArrowLeft,
   Check,
@@ -9,25 +8,16 @@ import {
   Clipboard,
   Copy,
   Download,
-  Eye,
-  Film,
   HardDrive,
-  Layers,
   Loader2,
   Pause,
-  Pipette,
   Play,
   RefreshCw,
   RotateCcw,
-  Sliders,
-  Sparkles,
-  SplitSquareHorizontal,
-  ZoomIn,
-  ZoomOut,
 } from "lucide-react";
 import {
   createDefaultWgpuClipGrade,
-  type FinishClipInfo,
+  createDefaultWgpuOptical,
   type FinishConformResult,
   type PhotoClipItem,
   type VideoClipItem,
@@ -37,24 +27,40 @@ import {
 } from "@shared/schema";
 import { useStudioStore } from "../../state/useStudioStore";
 import {
+  buildLookPreset,
+  createMaskLayer,
   createRemapSlot,
-  drawScopeCanvases,
+  drawScopeCanvas,
+  hueShortName,
   isWgpuGradeModified,
   isWgpuOpticalActive,
+  MAX_MASK_LAYERS,
+  MAX_REMAP_SLOTS,
   normalizeWgpuClipGrade,
   normalizeWgpuOptical,
   parseCubeText,
-  rgbToHueSat,
-  WebGpuEffectsEngine,
+  rgbToHsv,
+  type LookPresetId,
   type WgpuCombinedParams,
   type WgpuViewState,
-} from "./wgpuEngine";
-import { PrimaryGradePanel } from "./PrimaryGradePanel";
-import { PieSliceRemapPanel } from "./PieSliceRemapPanel";
+} from "./wgpuMath";
+import { WebGpuEffectsEngine } from "./wgpuEngine";
+import { CollapsibleModule } from "./FinishControls";
 import { MasksPanel, type MaskJobStatus } from "./MasksPanel";
-import { OpticalFilmPanel } from "./OpticalFilmPanel";
+import { ColorWheelsSection } from "./RingColorWheel";
+import { ToneCurveModule } from "./ToneCurveModule";
+import { PrimaryGradePanel } from "./PrimaryGradePanel";
+import { PieSliceRemapPanel, type EyedropperMode } from "./PieSliceRemapPanel";
+import { LutModuleBody, OpticalFilmPanel } from "./OpticalFilmPanel";
 
-type RackTab = "primary" | "remap" | "masks" | "film";
+type ModId = "masks" | "wheels" | "curve" | "primary" | "hsl" | "lut" | "optical";
+
+function fmtTime(sec: number): string {
+  if (!Number.isFinite(sec) || sec < 0) return "0:00.0";
+  const m = Math.floor(sec / 60);
+  const s = (sec % 60).toFixed(1).padStart(4, "0");
+  return `${m}:${s}`;
+}
 
 export const FinishColorWorkspace: React.FC<{ isActive: boolean }> = ({ isActive }) => {
   const project = useStudioStore((s) => s.project);
@@ -70,41 +76,51 @@ export const FinishColorWorkspace: React.FC<{ isActive: boolean }> = ({ isActive
   const [selectedClipId, setSelectedClipId] = useState<string | null>(null);
   const [clipConforming, setClipConforming] = useState(false);
 
-  const [rackTab, setRackTab] = useState<RackTab>("primary");
   const [localClipGrade, setLocalClipGrade] = useState<WgpuClipGrade>(() => createDefaultWgpuClipGrade());
-  const [localOptical, setLocalOptical] = useState<WgpuOpticalConfig>(() => normalizeWgpuOptical(null));
+  const [localOptical, setLocalOptical] = useState<WgpuOpticalConfig>(() => createDefaultWgpuOptical());
   const [clipboardGrade, setClipboardGrade] = useState<WgpuClipGrade | null>(null);
   const [availableLuts, setAvailableLuts] = useState<string[]>([]);
   const [saving, setSaving] = useState(false);
   const [savedNotice, setSavedNotice] = useState(false);
+  const [statusToast, setStatusToast] = useState<string | null>(null);
 
-  // Viewer & WebGPU runtime state
+  // Collapsible rack state (exact Effects Lab modules 0..6)
+  const [collapsedMods, setCollapsedMods] = useState<Set<ModId>>(() => new Set());
+  const [selectedMaskId, setSelectedMaskId] = useState<string | null>(null);
+  const [aiFullClip, setAiFullClip] = useState(false);
+  const [activeRemapSlot, setActiveRemapSlot] = useState(0);
+  const [eyedropperMode, setEyedropperMode] = useState<EyedropperMode>(null);
+  const [maskPickTarget, setMaskPickTarget] = useState(false);
+  const [maskJob, setMaskJob] = useState<MaskJobStatus | null>(null);
+
+  // Stage & WebGPU state
   const [gpuReady, setGpuReady] = useState(false);
   const [gpuError, setGpuError] = useState<string | null>(null);
   const [gpuLabel, setGpuLabel] = useState("Initializing WebGPU…");
-  const [compareMode, setCompareMode] = useState<"graded" | "split" | "raw">("graded");
+  const [viewMode, setViewMode] = useState<0 | 1 | 2 | 3 | 4>(0);
+  const [baseViewMode, setBaseViewMode] = useState<0 | 1 | 2 | 3 | 4>(0);
   const [splitX, setSplitX] = useState(0.5);
   const [zoom, setZoom] = useState(1);
+  const [pan, setPan] = useState({ x: 0, y: 0 });
+  const [scopeMode, setScopeMode] = useState<"parade" | "luma">("parade");
   const [isPlaying, setIsPlaying] = useState(false);
   const [currentTime, setCurrentTime] = useState(0);
   const [duration, setDuration] = useState(0);
-  const [showScopes, setShowScopes] = useState(true);
-  const [eyedropperActive, setEyedropperActive] = useState(false);
-  const [clickSubjectLayerId, setClickSubjectLayerId] = useState<string | null>(null);
-  const [maskJob, setMaskJob] = useState<MaskJobStatus | null>(null);
 
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const canvasWrapRef = useRef<HTMLDivElement | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const photoImgRef = useRef<HTMLImageElement | null>(null);
-  const lumaScopeRef = useRef<HTMLCanvasElement | null>(null);
-  const paradeScopeRef = useRef<HTMLCanvasElement | null>(null);
+  const scopeCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const engineRef = useRef<WebGpuEffectsEngine | null>(null);
   const matteVideosRef = useRef<Map<string, HTMLVideoElement>>(new Map());
   const conformedSigRef = useRef("");
   const saveTimerRef = useRef<number | null>(null);
+  const statusTimerRef = useRef<number | null>(null);
   const rafRef = useRef<number | null>(null);
-  const frameIdxRef = useRef(0);
   const lutCacheRef = useRef<Map<string, ReturnType<typeof parseCubeText>>>(new Map());
+  const dragRef = useRef<{ active: boolean; lastX: number; lastY: number }>({ active: false, lastX: 0, lastY: 0 });
+  const activeSourceKindRef = useRef<"video" | "photo">("photo");
 
   const paramsRef = useRef<WgpuCombinedParams>({
     grade: localClipGrade.grade,
@@ -113,8 +129,7 @@ export const FinishColorWorkspace: React.FC<{ isActive: boolean }> = ({ isActive
     optical: localOptical,
   });
   const viewRef = useRef<WgpuViewState>({ viewMode: 0, splitX: 0.5, zoom: 1, panX: 0, panY: 0 });
-  const showScopesRef = useRef(showScopes);
-  const activeSourceKindRef = useRef<"video" | "photo">("photo");
+  const scopeModeRef = useRef<"parade" | "luma">(scopeMode);
 
   paramsRef.current = {
     grade: localClipGrade.grade,
@@ -122,14 +137,25 @@ export const FinishColorWorkspace: React.FC<{ isActive: boolean }> = ({ isActive
     masks: localClipGrade.masks,
     optical: localOptical,
   };
-  viewRef.current = {
-    viewMode: compareMode === "graded" ? 0 : compareMode === "split" ? 1 : 2,
-    splitX,
-    zoom,
-    panX: 0,
-    panY: 0,
+  viewRef.current = { viewMode, splitX, zoom, panX: pan.x, panY: pan.y };
+  scopeModeRef.current = scopeMode;
+
+  const showToast = useCallback((msg: string, ms = 3200) => {
+    setStatusToast(msg);
+    if (statusTimerRef.current) window.clearTimeout(statusTimerRef.current);
+    if (ms > 0) {
+      statusTimerRef.current = window.setTimeout(() => setStatusToast(null), ms);
+    }
+  }, []);
+
+  const toggleMod = (id: ModId) => {
+    setCollapsedMods((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
   };
-  showScopesRef.current = showScopes;
 
   const v1Clips = useMemo(() => {
     if (!project) return [];
@@ -166,51 +192,59 @@ export const FinishColorWorkspace: React.FC<{ isActive: boolean }> = ({ isActive
       .catch(() => {});
   }, []);
 
-  // Render one frame through WebGPU (demand-driven: 0% GPU when paused!)
-  const renderOnce = useCallback((uploadSource: boolean) => {
-    const eng = engineRef.current;
-    if (!eng || !eng.device) return;
+  const syncMatteVideos = useCallback((force = false) => {
     const vid = videoRef.current;
-    const img = photoImgRef.current;
-    let source: HTMLVideoElement | HTMLImageElement | null = null;
-    if (activeSourceKindRef.current === "video" && vid && vid.readyState >= 2 && vid.videoWidth > 0) {
-      source = vid;
-    } else if (img && img.complete && img.naturalWidth > 0) {
-      source = img;
-    }
-    if (!source) return;
-
-    const frameIdx =
-      source instanceof HTMLVideoElement
-        ? Math.max(0, Math.round(source.currentTime * 30))
-        : frameIdxRef.current;
-
-    // Sync AI matte video times when paused/seeking
-    if (uploadSource && source instanceof HTMLVideoElement) {
-      for (const mv of matteVideosRef.current.values()) {
-        if (mv.readyState >= 2 && Math.abs(mv.currentTime - source.currentTime) > 0.05) {
-          mv.currentTime = Math.min(mv.duration || source.currentTime, source.currentTime);
-        }
+    if (!vid || activeSourceKindRef.current !== "video") return;
+    const curT = vid.currentTime || 0;
+    for (const layer of paramsRef.current.masks) {
+      if (layer.type !== "ai_matte" || !layer.matteUrl) continue;
+      const mv = matteVideosRef.current.get(layer.id);
+      if (!mv || mv.readyState < 2) continue;
+      const startS = layer.matteStartSec || 0;
+      const dur = Number.isFinite(mv.duration) && mv.duration > 0 ? mv.duration : (layer.matteDurationSec || 0);
+      if (!Number.isFinite(dur) || dur <= 0) continue;
+      const targetM = Math.max(0, Math.min(Math.max(0, dur - 0.01), curT - startS));
+      if (force || Math.abs((mv.currentTime || 0) - targetM) > 0.035) {
+        mv.currentTime = targetM;
       }
+      if (!vid.paused && mv.paused) void mv.play().catch(() => {});
+      else if (vid.paused && !mv.paused) mv.pause();
     }
-
-    eng.renderSource(
-      source,
-      paramsRef.current,
-      frameIdx,
-      viewRef.current,
-      showScopesRef.current,
-      matteVideosRef.current,
-      uploadSource,
-      (scopeData) => {
-        if (showScopesRef.current) {
-          drawScopeCanvases(scopeData, eng.scopeCols, eng.scopeRows, lumaScopeRef.current, paradeScopeRef.current);
-        }
-      }
-    );
   }, []);
 
-  // Initialize WebGPU engine once when tab becomes active and canvas mounts
+  const renderOnce = useCallback(
+    (uploadSource: boolean) => {
+      const eng = engineRef.current;
+      if (!eng || !eng.device) return;
+      const vid = videoRef.current;
+      const img = photoImgRef.current;
+      let source: HTMLVideoElement | HTMLImageElement | null = null;
+      if (activeSourceKindRef.current === "video" && vid && vid.readyState >= 2 && vid.videoWidth > 0) {
+        source = vid;
+      } else if (img && img.complete && img.naturalWidth > 0) {
+        source = img;
+      }
+      if (!source) return;
+      if (uploadSource && source instanceof HTMLVideoElement) syncMatteVideos(false);
+      const frameIdx = source instanceof HTMLVideoElement ? Math.max(0, Math.round(source.currentTime * 30)) : 0;
+
+      eng.renderSource(
+        source,
+        paramsRef.current,
+        frameIdx,
+        viewRef.current,
+        true,
+        matteVideosRef.current,
+        uploadSource,
+        (scopeData) => {
+          drawScopeCanvas(scopeData, eng.scopeCols, eng.scopeRows, scopeModeRef.current, scopeCanvasRef.current);
+        }
+      );
+    },
+    [syncMatteVideos]
+  );
+
+  // Init WebGPU once when Tab 3 activates
   useEffect(() => {
     if (!isActive || !canvasRef.current || engineRef.current) return;
     let cancelled = false;
@@ -235,7 +269,6 @@ export const FinishColorWorkspace: React.FC<{ isActive: boolean }> = ({ isActive
     };
   }, [isActive, renderOnce]);
 
-  // Cleanup GPU device only on unmount
   useEffect(() => {
     return () => {
       if (rafRef.current) cancelAnimationFrame(rafRef.current);
@@ -244,7 +277,6 @@ export const FinishColorWorkspace: React.FC<{ isActive: boolean }> = ({ isActive
     };
   }, []);
 
-  // Pause video automatically if user switches away from Tab 3 (strict 0% idle GPU)
   useEffect(() => {
     if (!isActive && videoRef.current && !videoRef.current.paused) {
       videoRef.current.pause();
@@ -252,7 +284,7 @@ export const FinishColorWorkspace: React.FC<{ isActive: boolean }> = ({ isActive
     }
   }, [isActive]);
 
-  // Conform cut filmstrip (fast midpoint thumbnails; individual clips conform 1080p video on demand)
+  // Conform filmstrip thumbnails
   const runConform = useCallback(async () => {
     if (!project) return;
     setConforming(true);
@@ -278,13 +310,9 @@ export const FinishColorWorkspace: React.FC<{ isActive: boolean }> = ({ isActive
         for (const ln of lines) {
           if (!ln.trim()) continue;
           const ev = JSON.parse(ln);
-          if (ev.type === "progress") {
-            setConformProgress({ done: ev.done, total: ev.total, filename: ev.filename });
-          } else if (ev.type === "done") {
-            finalResult = ev.result;
-          } else if (ev.type === "error") {
-            throw new Error(ev.error || "Conform failed");
-          }
+          if (ev.type === "progress") setConformProgress({ done: ev.done, total: ev.total, filename: ev.filename });
+          else if (ev.type === "done") finalResult = ev.result;
+          else if (ev.type === "error") throw new Error(ev.error || "Conform failed");
         }
       }
       if (!finalResult) throw new Error("Conform returned no result");
@@ -312,11 +340,13 @@ export const FinishColorWorkspace: React.FC<{ isActive: boolean }> = ({ isActive
     }
   }, [isActive, project, v1CutSignature, conforming, runConform]);
 
-  // Sync local grade/optical when clip selection OR Undo/Redo revision changes
+  // Sync local clip grade & global optical from project.json (handles Clip switch + Undo/Redo)
   useEffect(() => {
     if (!activeClipInfo) return;
     const liveItem = v1Clips.find((c) => c.id === activeClipInfo.clipId);
-    setLocalClipGrade(normalizeWgpuClipGrade(liveItem?.wgpuGrade ?? activeClipInfo.wgpuGrade));
+    const norm = normalizeWgpuClipGrade(liveItem?.wgpuGrade ?? activeClipInfo.wgpuGrade);
+    setLocalClipGrade(norm);
+    setSelectedMaskId((cur) => (cur && norm.masks.some((m) => m.id === cur) ? cur : norm.masks[0]?.id ?? null));
   }, [activeClipInfo?.clipId, project?.revision]);
 
   useEffect(() => {
@@ -324,7 +354,7 @@ export const FinishColorWorkspace: React.FC<{ isActive: boolean }> = ({ isActive
     setLocalOptical(normalizeWgpuOptical(project.meta.wgpuOptical));
   }, [project?.projectId, project?.revision]);
 
-  // Load selected clip: show midpoint image immediately, then conform 1080p SDR slice on demand for live 60fps video!
+  // Load selected clip (instant frame PNG -> seamless 1080p SDR conformed video)
   useEffect(() => {
     if (!activeClipInfo || !project || !isActive) return;
     let cancelled = false;
@@ -332,14 +362,12 @@ export const FinishColorWorkspace: React.FC<{ isActive: boolean }> = ({ isActive
     setCurrentTime(0);
     setDuration(activeClipInfo.durationInFrames / Math.max(1, activeClipInfo.fps));
     setZoom(1);
-    setEyedropperActive(false);
-    setClickSubjectLayerId(null);
+    setPan({ x: 0, y: 0 });
+    setEyedropperMode(null);
+    setMaskPickTarget(false);
 
-    if (videoRef.current) {
-      videoRef.current.pause();
-    }
+    if (videoRef.current) videoRef.current.pause();
 
-    // Immediate crisp fallback image while video loads/conforms
     activeSourceKindRef.current = "photo";
     const img = photoImgRef.current;
     if (img) {
@@ -410,16 +438,14 @@ export const FinishColorWorkspace: React.FC<{ isActive: boolean }> = ({ isActive
     };
   }, [activeClipInfo?.clipId, project?.projectId, isActive, renderOnce]);
 
-  // Load .cube LUT into GPU whenever selected LUT path changes
+  // Load .cube LUT into GPU
   useEffect(() => {
     const lutPath = localClipGrade.lut.path;
     const eng = engineRef.current;
     if (!gpuReady || !eng || !localClipGrade.lut.enabled || !lutPath) return;
     const cached = lutCacheRef.current.get(lutPath);
     if (cached) {
-      if (eng.lutInfo.loadedKey !== lutPath) {
-        eng.setLutData(lutPath, cached);
-      }
+      if (eng.lutInfo.loadedKey !== lutPath) eng.setLutData(lutPath, cached);
       renderOnce(false);
       return;
     }
@@ -434,7 +460,7 @@ export const FinishColorWorkspace: React.FC<{ isActive: boolean }> = ({ isActive
       .catch(() => {});
   }, [gpuReady, localClipGrade.lut.enabled, localClipGrade.lut.path, renderOnce]);
 
-  // Load AI matte videos for any ai_matte layers on the active clip
+  // Manage offscreen AI matte <video> elements
   useEffect(() => {
     const map = matteVideosRef.current;
     const activeIds = new Set<string>();
@@ -449,8 +475,14 @@ export const FinishColorWorkspace: React.FC<{ isActive: boolean }> = ({ isActive
         mv.loop = true;
         mv.crossOrigin = "anonymous";
         mv.dataset.srcUrl = m.matteUrl;
+        mv.style.cssText = "position:fixed;left:-9999px;top:20px;width:2px;height:2px;opacity:0.01;pointer-events:none;";
+        mv.addEventListener("loadeddata", () => {
+          syncMatteVideos(true);
+          renderOnce(true);
+        });
+        mv.addEventListener("seeked", () => renderOnce(true));
         mv.src = m.matteUrl;
-        mv.addEventListener("loadeddata", () => renderOnce(true));
+        document.body.appendChild(mv);
         mv.load();
         map.set(m.id, mv);
       }
@@ -459,18 +491,19 @@ export const FinishColorWorkspace: React.FC<{ isActive: boolean }> = ({ isActive
       if (!activeIds.has(id)) {
         mv.pause();
         mv.removeAttribute("src");
+        mv.remove();
         map.delete(id);
       }
     }
-  }, [localClipGrade.masks, renderOnce]);
+  }, [localClipGrade.masks, renderOnce, syncMatteVideos]);
 
-  // Re-render ONCE whenever params/view change while paused (zero idle GPU!)
+  // Demand-driven 0%-idle GPU redraw on state change
   useEffect(() => {
     if (!gpuReady || isPlaying) return;
     renderOnce(false);
-  }, [gpuReady, isPlaying, localClipGrade, localOptical, compareMode, splitX, zoom, showScopes, renderOnce]);
+  }, [gpuReady, isPlaying, localClipGrade, localOptical, viewMode, splitX, zoom, pan, scopeMode, renderOnce]);
 
-  // Playback RAF loop (runs ONLY while <video> is actively playing)
+  // Playback RAF loop
   useEffect(() => {
     if (!isPlaying || !gpuReady) {
       if (rafRef.current) cancelAnimationFrame(rafRef.current);
@@ -509,7 +542,7 @@ export const FinishColorWorkspace: React.FC<{ isActive: boolean }> = ({ isActive
     };
   }, [isPlaying, gpuReady, renderOnce]);
 
-  // Persistence helpers via reversible StudioOps
+  // Persistence via reversible StudioOps
   const persistClipGrade = useCallback(
     (clipId: string, next: WgpuClipGrade) => {
       if (saveTimerRef.current) window.clearTimeout(saveTimerRef.current);
@@ -536,23 +569,100 @@ export const FinishColorWorkspace: React.FC<{ isActive: boolean }> = ({ isActive
     [applyOps]
   );
 
-  const handleClipGradeChange = (next: WgpuClipGrade, dragging: boolean) => {
-    setLocalClipGrade(next);
-    if (!dragging && activeClipInfo) {
-      persistClipGrade(activeClipInfo.clipId, next);
-    }
-  };
+  const handleClipGradeChange = useCallback(
+    (next: WgpuClipGrade, dragging: boolean) => {
+      setLocalClipGrade(next);
+      if (!dragging && activeClipInfo) {
+        persistClipGrade(activeClipInfo.clipId, next);
+      }
+    },
+    [activeClipInfo, persistClipGrade]
+  );
 
-  const handleOpticalChange = (next: WgpuOpticalConfig, dragging: boolean) => {
-    setLocalOptical(next);
-    if (!dragging) {
-      void applyOps(
-        [{ op: "set_wgpu_optical", wgpuOptical: isWgpuOpticalActive(next) ? next : null }],
-        "Updated WebGPU optical finish"
-      );
-      setSavedNotice(true);
-      window.setTimeout(() => setSavedNotice(false), 1100);
+  const handleOpticalChange = useCallback(
+    (next: WgpuOpticalConfig, dragging: boolean) => {
+      setLocalOptical(next);
+      if (!dragging) {
+        void applyOps(
+          [{ op: "set_wgpu_optical", wgpuOptical: isWgpuOpticalActive(next) ? next : null }],
+          "Updated WebGPU optical finish"
+        );
+        setSavedNotice(true);
+        window.setTimeout(() => setSavedNotice(false), 1100);
+      }
+    },
+    [applyOps]
+  );
+
+  const togglePlay = useCallback(() => {
+    const vid = videoRef.current;
+    if (!vid || activeSourceKindRef.current !== "video") return;
+    if (vid.paused) {
+      void vid.play().then(() => {
+        syncMatteVideos(true);
+        setIsPlaying(true);
+      });
+    } else {
+      vid.pause();
+      for (const mv of matteVideosRef.current.values()) mv.pause();
+      setIsPlaying(false);
     }
+  }, [syncMatteVideos]);
+
+  // Keyboard shortcuts (exact Effects Lab: Alt=Whites Clip, Meta=Blacks Clip, O=Red Overlay, Esc=Cancel Pick, Space=Play)
+  useEffect(() => {
+    if (!isActive) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      const tag = (document.activeElement as HTMLElement | null)?.tagName;
+      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+      if (e.key === "Alt") {
+        setViewMode(3);
+      } else if (e.key === "Meta") {
+        setViewMode(4);
+      } else if (e.key === "Escape" && (eyedropperMode || maskPickTarget)) {
+        setEyedropperMode(null);
+        setMaskPickTarget(false);
+      } else if (e.key === "o" || e.key === "O") {
+        const curMasks = paramsRef.current.masks;
+        const target = curMasks.find((m) => m.id === selectedMaskId) ?? curMasks[0];
+        if (target) {
+          const nextMasks = curMasks.map((m) => (m.id === target.id ? { ...m, showOverlay: !m.showOverlay } : m));
+          handleClipGradeChange({ ...localClipGrade, masks: nextMasks }, false);
+        }
+      } else if (e.code === "Space") {
+        e.preventDefault();
+        togglePlay();
+      }
+    };
+    const onKeyUp = (e: KeyboardEvent) => {
+      if (e.key === "Alt" || e.key === "Meta") {
+        setViewMode(baseViewMode);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    window.addEventListener("keyup", onKeyUp);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("keyup", onKeyUp);
+    };
+  }, [isActive, baseViewMode, eyedropperMode, maskPickTarget, selectedMaskId, localClipGrade, handleClipGradeChange, togglePlay]);
+
+  const applyLookPreset = async (id: LookPresetId, label: string) => {
+    const preset = buildLookPreset(id);
+    const keepMasks = id === "neutral" ? [] : localClipGrade.masks;
+    const nextClip: WgpuClipGrade = { ...preset.clip, masks: keepMasks };
+    setLocalClipGrade(nextClip);
+    setLocalOptical(preset.optical);
+    if (activeClipInfo) {
+      await applyOps(
+        [
+          { op: "set_clip_wgpu_grade", itemId: activeClipInfo.clipId, wgpuGrade: isWgpuGradeModified(nextClip) ? nextClip : null },
+          { op: "set_wgpu_optical", wgpuOptical: isWgpuOpticalActive(preset.optical) ? preset.optical : null },
+        ],
+        `Applied look preset: ${label}`
+      );
+    }
+    showToast(`Applied preset: ${label}`);
   };
 
   const applyGradeToAllClips = async () => {
@@ -562,34 +672,35 @@ export const FinishColorWorkspace: React.FC<{ isActive: boolean }> = ({ isActive
       v1Clips.map((c) => ({ op: "set_clip_wgpu_grade" as const, itemId: c.id, wgpuGrade: val })),
       `Applied WebGPU grade to all ${v1Clips.length} clips`
     );
-    setSavedNotice(true);
-    window.setTimeout(() => setSavedNotice(false), 1200);
+    showToast(`Applied clip grade to all ${v1Clips.length} clips`);
   };
 
-  // Run Apple Vision ANE masker (auto-person or click-subject) with live NDJSON streaming
+  // Run Apple Vision ANE masker (exact Effects Lab streaming progress + auto-append new AI layer)
   const runVisionMask = useCallback(
-    async (layerId: string, mode: "auto-person" | "click-subject", x = 0.5, y = 0.5) => {
+    async (mode: "auto-person" | "click-subject", x = 0.5, y = 0.5) => {
       if (!project || !activeClipInfo) return;
+      if (paramsRef.current.masks.length >= MAX_MASK_LAYERS) {
+        showToast(`Maximum ${MAX_MASK_LAYERS} mask layers reached. Delete a layer first.`);
+        return;
+      }
       const clipPath = activeClipInfo.conformedPath || activeClipInfo.sourcePath;
-      setMaskJob({ running: true, stage: `Starting Apple Vision ANE (${mode})…`, pct: 4 });
+      const curT = videoRef.current?.currentTime || 0;
+      const maxSec = aiFullClip ? 0 : 15;
+      const startSec = mode === "click-subject" ? Math.max(0, curT - 0.02) : aiFullClip ? 0 : Math.max(0, curT - 1.5);
+
+      setMaskPickTarget(false);
+      setMaskJob({ running: true, stage: "Starting Apple Vision Neural Engine matte tracking…", pct: 4 });
       try {
         const res = await fetch(`/api/projects/${encodeURIComponent(project.projectId)}/finish/mask`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            clipPath,
-            mode,
-            x,
-            y,
-            startSec: 0,
-            fullClip: Boolean(activeClipInfo.conformedPath),
-            maxSec: activeClipInfo.conformedPath ? 0 : Math.ceil(activeClipInfo.durationInFrames / Math.max(1, activeClipInfo.fps)),
-          }),
+          body: JSON.stringify({ clipPath, mode, x, y, startSec, maxSec, fullClip: aiFullClip }),
         });
         if (!res.ok || !res.body) throw new Error(`Mask request failed (${res.status})`);
         const reader = res.body.getReader();
         const decoder = new TextDecoder();
         let buf = "";
+        let finalData: any = null;
         while (true) {
           const { value, done } = await reader.read();
           if (done) break;
@@ -600,88 +711,166 @@ export const FinishColorWorkspace: React.FC<{ isActive: boolean }> = ({ isActive
             if (!ln.trim()) continue;
             const ev = JSON.parse(ln);
             if (ev.event === "status") {
-              setMaskJob({ running: true, stage: ev.stage, pct: 8 });
+              setMaskJob({ running: true, stage: ev.stage, pct: 6 });
             } else if (ev.event === "progress") {
               setMaskJob({
                 running: true,
-                stage: `Tracking ${mode} (${ev.frame}/${ev.total} frames · ${ev.coveragePct}% cov)`,
+                stage: `Tracking subject: ${ev.pct}% · ${ev.frame}/${ev.total} frames · ${ev.fps} fps · ${ev.coveragePct}% masked`,
                 pct: ev.pct ?? 50,
-                fps: ev.fps,
               });
-            } else if (ev.event === "result" && ev.ok) {
-              setMaskJob(null);
-              const nextMasks: WgpuMaskLayer[] = paramsRef.current.masks.map((m) =>
-                m.id === layerId
-                  ? { ...m, type: "ai_matte", enabled: true, mattePath: ev.mattePath, matteUrl: ev.matteUrl }
-                  : m
-              );
-              const nextClipGrade: WgpuClipGrade = { ...localClipGrade, masks: nextMasks };
-              handleClipGradeChange(nextClipGrade, false);
+            } else if (ev.event === "result") {
+              finalData = ev;
             } else if (ev.event === "error") {
-              setMaskJob({ running: false, stage: "", pct: 0, error: ev.error || "Vision masker failed" });
+              throw new Error(ev.error || "Mask generation failed");
             }
           }
         }
+        if (!finalData || !finalData.matteUrl) throw new Error("No matte produced");
+        if (finalData.maskedFrames === 0) {
+          showToast("No subject detected (0% coverage). Scrub to a clear frame or use Luma/Hue Range.", 5000);
+          return;
+        }
+        const curMasks = paramsRef.current.masks;
+        const layer: WgpuMaskLayer = createMaskLayer("ai_matte", {
+          name: mode === "click-subject" ? `Subject AI (${curMasks.length + 1})` : `Person AI (${curMasks.length + 1})`,
+          protectMtf: true,
+          showOverlay: true,
+          mattePath: finalData.mattePath,
+          matteUrl: finalData.matteUrl,
+          matteStartSec: finalData.startSec ?? startSec,
+          matteDurationSec: finalData.durationSec ?? (aiFullClip ? duration : 15),
+        });
+        setSelectedMaskId(layer.id);
+        handleClipGradeChange({ ...localClipGrade, masks: [...curMasks, layer] }, false);
+        showToast(
+          `Locked ${layer.name} (${finalData.coveragePct}% area · ${finalData.maskedFrames}/${finalData.frames}f) · Press O to toggle red overlay`,
+          5000
+        );
       } catch (e: any) {
         setMaskJob({ running: false, stage: "", pct: 0, error: e?.message || String(e) });
+        return;
       }
+      setMaskJob(null);
     },
-    [project, activeClipInfo, localClipGrade]
+    [project, activeClipInfo, aiFullClip, duration, localClipGrade, handleClipGradeChange, showToast]
   );
 
-  // Canvas click handler for Eyedropper & Click-Subject
-  const handleCanvasClick = (e: React.MouseEvent<HTMLCanvasElement>) => {
+  // Zoom-aware 3x3 pixel eyedropper (exact Effects Lab formula)
+  const sampleHsvAtUV = (u: number, v: number) => {
+    const src =
+      activeSourceKindRef.current === "video" && videoRef.current && videoRef.current.readyState >= 2
+        ? videoRef.current
+        : photoImgRef.current;
+    if (!src) return null;
+    const sw = src instanceof HTMLVideoElement ? src.videoWidth : src.naturalWidth;
+    const sh = src instanceof HTMLVideoElement ? src.videoHeight : src.naturalHeight;
+    if (!sw || !sh) return null;
+    const visU = (u - 0.5) / (zoom || 1) + 0.5 - pan.x;
+    const visV = (v - 0.5) / (zoom || 1) + 0.5 - pan.y;
+    const sx = Math.max(0, Math.min(sw - 3, Math.floor(visU * sw) - 1));
+    const sy = Math.max(0, Math.min(sh - 3, Math.floor(visV * sh) - 1));
+    const tmp = document.createElement("canvas");
+    tmp.width = 1;
+    tmp.height = 1;
+    const tctx = tmp.getContext("2d", { willReadFrequently: true });
+    if (!tctx) return null;
+    tctx.drawImage(src, sx, sy, 3, 3, 0, 0, 1, 1);
+    const px = tctx.getImageData(0, 0, 1, 1).data;
+    return rgbToHsv(px[0], px[1], px[2]);
+  };
+
+  // Interactive Stage pointer handler (Eyedropper / Click-Subject / Radial Center / Split Wipe / Zoom Pan)
+  const handleStagePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     const canvas = canvasRef.current;
     if (!canvas) return;
-    const rect = canvas.getBoundingClientRect();
-    const nx = Math.max(0, Math.min(1, (e.clientX - rect.left) / Math.max(1, rect.width)));
-    const ny = Math.max(0, Math.min(1, (e.clientY - rect.top) / Math.max(1, rect.height)));
+    const r = canvas.getBoundingClientRect();
+    const u = Math.max(0, Math.min(1, (e.clientX - r.left) / Math.max(1, r.width)));
+    const v = Math.max(0, Math.min(1, (e.clientY - r.top) / Math.max(1, r.height)));
 
-    if (clickSubjectLayerId) {
-      const targetLayer = clickSubjectLayerId;
-      setClickSubjectLayerId(null);
-      void runVisionMask(targetLayer, "click-subject", nx, ny);
+    if (eyedropperMode) {
+      const mode = eyedropperMode;
+      const hsv = sampleHsvAtUV(u, v);
+      setEyedropperMode(null);
+      if (hsv) {
+        const pickedH = Math.round(hsv.h) % 360;
+        const pickedMinSat = Math.max(0.05, Math.min(0.28, Number((hsv.s * 0.45).toFixed(2))));
+        const remaps = [...localClipGrade.grade.remaps];
+        if (mode === "repick" && remaps[activeRemapSlot]) {
+          const s = { ...remaps[activeRemapSlot] };
+          const wasNeutral = Math.abs(((s.targetHue - s.center + 540) % 360) - 180) < 1;
+          s.center = pickedH;
+          if (wasNeutral) s.targetHue = pickedH;
+          s.minSat = pickedMinSat;
+          s.enabled = true;
+          remaps[activeRemapSlot] = s;
+          showToast(`Updated source to ${pickedH}° ${hueShortName(pickedH)} (Sat ${Math.round(hsv.s * 100)}%)`);
+        } else if (remaps.length < MAX_REMAP_SLOTS) {
+          remaps.push(createRemapSlot(pickedH, { minSat: pickedMinSat }));
+          setActiveRemapSlot(remaps.length - 1);
+          showToast(`Added swatch: ${pickedH}° ${hueShortName(pickedH)} (${remaps.length}/${MAX_REMAP_SLOTS})`);
+        }
+        handleClipGradeChange({ ...localClipGrade, grade: { ...localClipGrade.grade, remaps } }, false);
+      }
       return;
     }
 
-    if (eyedropperActive) {
-      const src =
-        activeSourceKindRef.current === "video" && videoRef.current && videoRef.current.readyState >= 2
-          ? videoRef.current
-          : photoImgRef.current;
-      if (!src) return;
-      const sw = src instanceof HTMLVideoElement ? src.videoWidth : src.naturalWidth;
-      const sh = src instanceof HTMLVideoElement ? src.videoHeight : src.naturalHeight;
-      if (!sw || !sh) return;
-      const tmp = document.createElement("canvas");
-      tmp.width = 1;
-      tmp.height = 1;
-      const tctx = tmp.getContext("2d");
-      if (!tctx) return;
-      tctx.drawImage(src, Math.floor(nx * (sw - 1)), Math.floor(ny * (sh - 1)), 1, 1, 0, 0, 1, 1);
-      const px = tctx.getImageData(0, 0, 1, 1).data;
-      const { hue } = rgbToHueSat(px[0], px[1], px[2]);
-      const nextRemaps = [...localClipGrade.grade.remaps, createRemapSlot(hue)].slice(0, 10);
-      setEyedropperActive(false);
-      handleClipGradeChange({ ...localClipGrade, grade: { ...localClipGrade.grade, remaps: nextRemaps } }, false);
+    if (maskPickTarget) {
+      void runVisionMask("click-subject", u, v);
+      return;
+    }
+
+    const selLayer = localClipGrade.masks.find((m) => m.id === selectedMaskId) ?? localClipGrade.masks[0];
+    if (selLayer?.enabled && selLayer.type === "radial" && viewMode !== 1 && zoom <= 1.01) {
+      const nextMasks = localClipGrade.masks.map((m) =>
+        m.id === selLayer.id ? { ...m, geom: [u, v, m.geom[2], m.geom[3]] as [number, number, number, number] } : m
+      );
+      handleClipGradeChange({ ...localClipGrade, masks: nextMasks }, false);
+      return;
+    }
+
+    dragRef.current = { active: true, lastX: e.clientX, lastY: e.clientY };
+    e.currentTarget.setPointerCapture(e.pointerId);
+    if (viewMode === 1) {
+      setSplitX(Math.max(0.02, Math.min(0.98, u)));
     }
   };
 
-  const togglePlay = () => {
-    const vid = videoRef.current;
-    if (!vid || activeSourceKindRef.current !== "video") return;
-    if (vid.paused) {
-      void vid.play().then(() => {
-        for (const mv of matteVideosRef.current.values()) {
-          mv.currentTime = vid.currentTime;
-          void mv.play().catch(() => {});
-        }
-        setIsPlaying(true);
-      });
-    } else {
-      vid.pause();
-      for (const mv of matteVideosRef.current.values()) mv.pause();
-      setIsPlaying(false);
+  const handleStagePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!dragRef.current.active || !canvasRef.current) return;
+    const r = canvasRef.current.getBoundingClientRect();
+    if (viewMode === 1) {
+      setSplitX(Math.max(0.02, Math.min(0.98, (e.clientX - r.left) / Math.max(1, r.width))));
+    } else if (zoom > 1.01) {
+      const dx = (e.clientX - dragRef.current.lastX) / (r.width * zoom);
+      const dy = (e.clientY - dragRef.current.lastY) / (r.height * zoom);
+      dragRef.current.lastX = e.clientX;
+      dragRef.current.lastY = e.clientY;
+      setPan((p) => ({ x: p.x + dx, y: p.y + dy }));
+    }
+  };
+
+  const handleStagePointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!dragRef.current.active) return;
+    dragRef.current.active = false;
+    try {
+      e.currentTarget.releasePointerCapture(e.pointerId);
+    } catch {
+      // ignore
+    }
+  };
+
+  const handleCubeUpload = async (file: File) => {
+    try {
+      const parsed = parseCubeText(await file.text());
+      lutCacheRef.current.set(file.name, parsed);
+      engineRef.current?.setLutData(file.name, parsed);
+      handleClipGradeChange(
+        { ...localClipGrade, lut: { ...localClipGrade.lut, path: file.name, enabled: true } },
+        false
+      );
+      showToast(`Loaded 3D LUT: ${file.name}`);
+    } catch (e: any) {
+      showToast(`LUT error: ${e?.message || String(e)}`);
     }
   };
 
@@ -695,62 +884,56 @@ export const FinishColorWorkspace: React.FC<{ isActive: boolean }> = ({ isActive
 
   const cutDirty = conformedSigRef.current !== "" && conformedSigRef.current !== v1CutSignature;
   const conformPct = conformProgress ? Math.round((conformProgress.done / Math.max(1, conformProgress.total)) * 100) : 0;
+  const pickActive = Boolean(eyedropperMode || maskPickTarget);
 
   return (
-    <div className="flex-1 min-w-0 min-h-0 flex flex-col bg-studio-bg text-slate-100 overflow-hidden">
-      {/* Hidden media elements feeding WebGPU textures */}
+    <div className="flex-1 min-w-0 min-h-0 flex flex-col bg-[#0c0e13] text-slate-100 overflow-hidden">
+      {/* Offscreen video (NOT display:none) so Chrome presents hardware GPU VideoFrames cleanly */}
       <video
         ref={videoRef}
         muted
         loop
         playsInline
         crossOrigin="anonymous"
-        className="hidden"
+        style={{ position: "fixed", left: -9999, top: 0, width: 2, height: 2, opacity: 0.01, pointerEvents: "none" }}
         onLoadedData={(e) => {
           activeSourceKindRef.current = "video";
           const v = e.currentTarget;
           if (Number.isFinite(v.duration) && v.duration > 0) setDuration(v.duration);
+          syncMatteVideos(true);
           renderOnce(true);
-          if (engineRef.current) {
-            setGpuLabel(`Idle (0% GPU) · ${v.videoWidth}×${v.videoHeight} WebGPU`);
-          }
+          if (engineRef.current) setGpuLabel(`Idle (0% GPU) · ${v.videoWidth}×${v.videoHeight} WebGPU`);
         }}
         onCanPlay={() => {
           if (activeSourceKindRef.current === "video") renderOnce(true);
         }}
         onSeeked={() => {
           if (videoRef.current) setCurrentTime(videoRef.current.currentTime);
+          syncMatteVideos(true);
           renderOnce(true);
         }}
       />
       <img ref={photoImgRef} alt="" className="hidden" />
 
-      {/* Top Action Bar */}
-      <div className="shrink-0 bg-studio-panel border-b border-studio-border px-4 py-2 flex items-center justify-between gap-3 flex-wrap">
-        <div className="flex items-center gap-2.5 min-w-0">
+      {/* Top Production Bar */}
+      <div className="shrink-0 bg-[#13161f] border-b border-[#262c3b] px-3.5 py-2 flex items-center justify-between gap-2.5 flex-wrap">
+        <div className="flex items-center gap-2 min-w-0">
           <button
             onClick={() => setActiveTab("editor")}
-            className="px-2 py-1 rounded bg-studio-bg hover:bg-[#1E222B] border border-studio-border text-[11px] text-slate-300 flex items-center gap-1"
+            className="px-2 py-1 rounded bg-[#191d28] hover:bg-[#222736] border border-[#262c3b] text-[11px] text-slate-300 flex items-center gap-1"
           >
             <ArrowLeft className="w-3.5 h-3.5" /> Editor
           </button>
-          <div className="min-w-0">
-            <div className="text-xs font-semibold text-white truncate flex items-center gap-2">
-              Color &amp; FX Finish · {project.meta.title}
-              <span className="px-1.5 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/40 text-[9px] font-mono text-emerald-300">
-                {gpuError ? "WebGPU Error" : gpuLabel}
-              </span>
-            </div>
-            <div className="text-[10px] text-slate-400">
-              Live 1080×1920 WebGPU Metal shaders — proxies stay untouched; grades &amp; film finish bake strictly on Master Export.
-            </div>
-          </div>
+          <span className="text-xs font-semibold text-white truncate">Color &amp; FX · {project.meta.title}</span>
+          <span className="px-2 py-0.5 rounded-full bg-emerald-500/10 border border-emerald-400/30 text-[10px] font-mono text-emerald-300">
+            {gpuError ? "WebGPU Error" : gpuLabel}
+          </span>
           {conformData && (
             <span
               className={`px-2 py-0.5 rounded border text-[10px] font-mono flex items-center gap-1 ${
                 conformData.oricoCount > 0 && conformData.proxyFallbackCount === 0
-                  ? "bg-emerald-500/15 border-emerald-500/40 text-emerald-300"
-                  : "bg-amber-500/15 border-amber-500/40 text-amber-300"
+                  ? "bg-emerald-500/10 border-emerald-500/35 text-emerald-300"
+                  : "bg-amber-500/10 border-amber-500/35 text-amber-300"
               }`}
             >
               <HardDrive className="w-3 h-3" />
@@ -759,22 +942,60 @@ export const FinishColorWorkspace: React.FC<{ isActive: boolean }> = ({ isActive
           )}
         </div>
 
-        <div className="flex items-center gap-2 shrink-0">
+        <div className="flex items-center gap-1.5 shrink-0">
+          {saving && <Loader2 className="w-3.5 h-3.5 animate-spin text-amber-400" />}
+          {savedNotice && (
+            <span className="text-[10px] text-emerald-400 font-mono flex items-center gap-0.5">
+              <Check className="w-3 h-3" /> Saved
+            </span>
+          )}
+          <button
+            type="button"
+            onClick={() => {
+              setClipboardGrade(structuredClone(localClipGrade));
+              showToast("Copied clip grade");
+            }}
+            className="px-2 py-1 rounded bg-[#191d28] border border-[#262c3b] text-[11px] text-slate-300 hover:text-white flex items-center gap-1"
+          >
+            <Copy className="w-3 h-3" /> Copy
+          </button>
+          <button
+            type="button"
+            disabled={!clipboardGrade}
+            onClick={() => clipboardGrade && handleClipGradeChange(structuredClone(clipboardGrade), false)}
+            className="px-2 py-1 rounded bg-[#191d28] border border-[#262c3b] text-[11px] text-slate-300 hover:text-white disabled:opacity-35 flex items-center gap-1"
+          >
+            <Clipboard className="w-3 h-3" /> Paste
+          </button>
+          <button
+            type="button"
+            onClick={() => void applyGradeToAllClips()}
+            className="px-2 py-1 rounded bg-[#191d28] border border-[#262c3b] text-[11px] text-slate-300 hover:border-amber-400 hover:text-amber-300"
+          >
+            Apply All
+          </button>
+          <button
+            type="button"
+            onClick={() => handleClipGradeChange(createDefaultWgpuClipGrade(), false)}
+            className="px-2 py-1 rounded bg-[#191d28] border border-[#262c3b] text-[11px] text-slate-400 hover:text-red-300 flex items-center gap-1"
+          >
+            <RotateCcw className="w-3 h-3" /> Reset Clip
+          </button>
           <button
             onClick={() => void runConform()}
             disabled={conforming}
-            className={`px-2.5 py-1.5 rounded border text-[11px] font-medium flex items-center gap-1.5 ${
+            className={`px-2 py-1 rounded border text-[11px] font-medium flex items-center gap-1 ${
               cutDirty
                 ? "bg-amber-500/20 border-amber-400 text-amber-200"
-                : "bg-studio-bg hover:bg-[#1E222B] border-studio-border text-slate-200"
+                : "bg-[#191d28] hover:bg-[#222736] border-[#262c3b] text-slate-200"
             }`}
           >
-            {conforming ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <RefreshCw className="w-3.5 h-3.5" />}
-            {conforming ? `Conforming ${conformPct}%…` : cutDirty ? "Re-Conform Cut" : "Refresh Cut"}
+            {conforming ? <Loader2 className="w-3 h-3 animate-spin" /> : <RefreshCw className="w-3 h-3" />}
+            {conforming ? `${conformPct}%` : "Refresh"}
           </button>
           <button
             onClick={() => void runJob("render-video", { mode: "master" })}
-            className="px-3 py-1.5 rounded bg-studio-marigold hover:bg-amber-400 text-black font-semibold text-[11px] flex items-center gap-1.5 shadow-sm"
+            className="px-3 py-1 rounded bg-amber-400 hover:bg-amber-300 text-black font-semibold text-[11px] flex items-center gap-1.5"
           >
             <Download className="w-3.5 h-3.5" /> Export Final 1080×1920 Master
           </button>
@@ -782,10 +1003,10 @@ export const FinishColorWorkspace: React.FC<{ isActive: boolean }> = ({ isActive
       </div>
 
       {/* Horizontal Locked-Cut Filmstrip */}
-      <div className="shrink-0 bg-[#101218] border-b border-studio-border px-4 py-2 flex items-center gap-2 overflow-x-auto">
+      <div className="shrink-0 bg-[#101218] border-b border-[#262c3b] px-3.5 py-1.5 flex items-center gap-2 overflow-x-auto">
         {conformError && (
-          <div className="text-xs text-red-300 bg-red-500/10 border border-red-500/30 rounded px-2.5 py-1 flex items-center gap-1.5">
-            <AlertTriangle className="w-3.5 h-3.5" /> Conform failed: {conformError}
+          <div className="text-xs text-red-300 bg-red-500/10 border border-red-500/30 rounded px-2 py-1 flex items-center gap-1">
+            <AlertTriangle className="w-3.5 h-3.5" /> {conformError}
           </div>
         )}
         {conformData?.clips.map((c, idx) => {
@@ -796,301 +1017,399 @@ export const FinishColorWorkspace: React.FC<{ isActive: boolean }> = ({ isActive
             <button
               key={c.clipId}
               onClick={() => setSelectedClipId(c.clipId)}
-              className={`shrink-0 w-24 rounded-md overflow-hidden border text-left transition-all ${
+              className={`shrink-0 w-[86px] rounded-md overflow-hidden border text-left transition-all ${
                 active
-                  ? "border-studio-marigold ring-1 ring-studio-marigold/60 bg-studio-marigold/10"
-                  : "border-studio-border bg-studio-panel hover:border-slate-500"
+                  ? "border-amber-400 ring-1 ring-amber-400/60 bg-amber-500/10"
+                  : "border-[#262c3b] bg-[#13161f] hover:border-slate-500"
               }`}
             >
-              <div className="relative h-14 bg-[#181B23] overflow-hidden">
+              <div className="relative h-12 bg-[#181b23] overflow-hidden">
                 <img src={c.frameUrl} alt={c.filename} className="w-full h-full object-cover" />
-                <span className="absolute top-1 left-1 px-1 rounded bg-black/75 text-[9px] font-mono text-white">
+                <span className="absolute top-0.5 left-0.5 px-1 rounded bg-black/75 text-[9px] font-mono text-white">
                   #{idx + 1}
                 </span>
-                <span className="absolute bottom-1 right-1 px-1 rounded bg-black/75 text-[9px] font-mono text-slate-200">
+                <span className="absolute bottom-0.5 right-0.5 px-1 rounded bg-black/75 text-[9px] font-mono text-slate-200">
                   {(c.durationInFrames / c.fps).toFixed(1)}s
                 </span>
                 {graded && (
                   <span
-                    title="WebGPU color grade active"
-                    className="absolute top-1 right-1 w-2 h-2 rounded-full bg-studio-marigold shadow-[0_0_6px_#FFA526]"
+                    title="Clip grade active"
+                    className="absolute top-1 right-1 w-2 h-2 rounded-full bg-amber-400 shadow-[0_0_6px_#f59e0b]"
                   />
                 )}
               </div>
-              <div className="px-1.5 py-1 truncate text-[9px] font-mono text-slate-300">{c.filename}</div>
+              <div className="px-1 py-0.5 truncate text-[9px] font-mono text-slate-300">{c.filename}</div>
             </button>
           );
         })}
       </div>
 
-      {/* Main Split: Left Live WebGPU Canvas & Scopes | Right Modular Control Rack */}
-      <div className="flex-1 min-h-0 flex overflow-hidden">
-        {/* Left: WebGPU Canvas Viewer */}
-        <div className="w-[42%] min-w-[350px] max-w-[540px] shrink-0 border-r border-studio-border bg-[#090A0D] flex flex-col">
-          {/* Clip Nav & Compare Modes */}
-          <div className="px-3 py-2 border-b border-studio-border flex items-center justify-between gap-2 text-[11px]">
-            <div className="flex items-center gap-1 min-w-0">
-              <button
-                disabled={activeClipIndex <= 0}
-                onClick={() => activeClipIndex > 0 && setSelectedClipId(conformData!.clips[activeClipIndex - 1].clipId)}
-                className="p-1 rounded bg-studio-panel border border-studio-border text-slate-300 disabled:opacity-30 hover:text-white"
-              >
-                <ChevronLeft className="w-3.5 h-3.5" />
-              </button>
-              <span className="font-mono text-slate-200 px-1 truncate">
-                {activeClipInfo ? `#${activeClipIndex + 1}/${conformData?.clips.length ?? 0} · ${activeClipInfo.filename}` : "No clip"}
-              </span>
-              <button
-                disabled={!conformData || activeClipIndex >= conformData.clips.length - 1}
-                onClick={() =>
-                  conformData && activeClipIndex < conformData.clips.length - 1 && setSelectedClipId(conformData.clips[activeClipIndex + 1].clipId)
-                }
-                className="p-1 rounded bg-studio-panel border border-studio-border text-slate-300 disabled:opacity-30 hover:text-white"
-              >
-                <ChevronRight className="w-3.5 h-3.5" />
-              </button>
+      {/* Main Split: Left 60fps WebGPU Stage + Live Scopes | Right 440px Scrollable Modular Rack (0..6) */}
+      <div className="flex-1 min-h-0 grid grid-cols-[minmax(360px,1fr)_440px] overflow-hidden">
+        {/* LEFT STAGE */}
+        <section className="flex flex-col p-2.5 gap-2 min-w-0 min-h-0 overflow-hidden">
+          {/* Exact Effects Lab Viewbar */}
+          <div className="flex items-center justify-between gap-1.5 flex-wrap">
+            <div className="flex items-center gap-1.5 flex-wrap">
+              {/* Clip Prev / Next */}
+              <div className="inline-flex items-center bg-[#13161f] border border-[#262c3b] rounded-[7px] p-[2px] gap-1">
+                <button
+                  disabled={activeClipIndex <= 0}
+                  onClick={() => activeClipIndex > 0 && setSelectedClipId(conformData!.clips[activeClipIndex - 1].clipId)}
+                  className="p-0.5 rounded text-slate-300 hover:text-white disabled:opacity-30"
+                >
+                  <ChevronLeft className="w-3.5 h-3.5" />
+                </button>
+                <span className="font-mono text-[10.5px] text-slate-200 px-1 max-w-[140px] truncate">
+                  {activeClipInfo ? `#${activeClipIndex + 1} ${activeClipInfo.filename}` : "No clip"}
+                </span>
+                <button
+                  disabled={!conformData || activeClipIndex >= conformData.clips.length - 1}
+                  onClick={() =>
+                    conformData &&
+                    activeClipIndex < conformData.clips.length - 1 &&
+                    setSelectedClipId(conformData.clips[activeClipIndex + 1].clipId)
+                  }
+                  className="p-0.5 rounded text-slate-300 hover:text-white disabled:opacity-30"
+                >
+                  <ChevronRight className="w-3.5 h-3.5" />
+                </button>
+              </div>
+
+              {/* View Mode Group: Graded | Split Wipe | Raw | Whites Clip | Blacks Clip */}
+              <div className="inline-flex bg-[#13161f] border border-[#262c3b] rounded-[7px] p-[2px] gap-[2px]">
+                {(
+                  [
+                    [0, "Graded"],
+                    [1, "Split Wipe"],
+                    [2, "Raw"],
+                    [3, "⌥ Whites Clip"],
+                    [4, "⌘ Blacks Clip"],
+                  ] as Array<[0 | 1 | 2 | 3 | 4, string]>
+                ).map(([m, lbl]) => (
+                  <button
+                    key={m}
+                    type="button"
+                    onClick={() => {
+                      setViewMode(m);
+                      setBaseViewMode(m);
+                    }}
+                    className={`px-2 py-1 rounded-[5px] text-[11px] font-medium whitespace-nowrap ${
+                      viewMode === m ? "bg-amber-400 text-black font-semibold" : "text-slate-400 hover:text-slate-200"
+                    }`}
+                  >
+                    {lbl}
+                  </button>
+                ))}
+              </div>
+
+              {/* Zoom Group */}
+              <div className="inline-flex bg-[#13161f] border border-[#262c3b] rounded-[7px] p-[2px] gap-[2px]">
+                {[1, 2, 3, 4].map((z) => (
+                  <button
+                    key={z}
+                    type="button"
+                    onClick={() => {
+                      setZoom(z);
+                      if (z === 1) setPan({ x: 0, y: 0 });
+                    }}
+                    className={`px-2 py-1 rounded-[5px] text-[11px] font-medium ${
+                      zoom === z ? "bg-amber-400 text-black font-semibold" : "text-slate-400 hover:text-slate-200"
+                    }`}
+                  >
+                    {z === 1 ? "Fit" : `${z}×`}
+                  </button>
+                ))}
+              </div>
             </div>
-            <div className="flex items-center gap-1 shrink-0">
+
+            {/* Look Preset Chips */}
+            <div className="flex items-center gap-1 flex-wrap">
               {(
                 [
-                  { id: "graded", label: "Graded", icon: <Sparkles className="w-3 h-3" /> },
-                  { id: "split", label: "Split", icon: <SplitSquareHorizontal className="w-3 h-3" /> },
-                  { id: "raw", label: "Raw", icon: <Eye className="w-3 h-3" /> },
-                ] as const
-              ).map((m) => (
+                  ["neutral", "Neutral"],
+                  ["film35", "35mm Pro-Mist + Halation"],
+                  ["chungking", "Chungking Cool"],
+                  ["alpine", "Alpine Crisp"],
+                ] as Array<[LookPresetId, string]>
+              ).map(([id, lbl]) => (
                 <button
-                  key={m.id}
-                  onClick={() => setCompareMode(m.id)}
-                  className={`px-2 py-0.5 rounded text-[10px] font-medium flex items-center gap-1 border ${
-                    compareMode === m.id
-                      ? "bg-studio-marigold text-black border-studio-marigold"
-                      : "bg-studio-panel border-studio-border text-slate-300 hover:text-white"
-                  }`}
+                  key={id}
+                  type="button"
+                  onClick={() => void applyLookPreset(id, lbl)}
+                  className="bg-[#191d28] hover:border-sky-400 hover:text-sky-300 text-slate-200 border border-[#262c3b] rounded-full px-2.5 py-0.5 text-[11px] whitespace-nowrap"
                 >
-                  {m.icon} {m.label}
+                  {lbl}
                 </button>
               ))}
             </div>
           </div>
 
-          {/* Live WebGPU Canvas Container */}
-          <div className="flex-1 min-h-0 relative flex items-center justify-center p-2 overflow-hidden">
+          {/* Canvas Wrap */}
+          <div
+            ref={canvasWrapRef}
+            onPointerDown={handleStagePointerDown}
+            onPointerMove={handleStagePointerMove}
+            onPointerUp={handleStagePointerUp}
+            className={`flex-1 min-h-0 relative bg-[#07080b] border border-[#262c3b] rounded-[10px] flex items-center justify-center overflow-hidden select-none ${
+              pickActive ? "cursor-crosshair outline outline-2 outline-amber-400" : viewMode === 1 ? "cursor-ew-resize" : zoom > 1.01 ? "cursor-grab" : ""
+            }`}
+          >
             {gpuError ? (
               <div className="max-w-xs text-center space-y-2 p-4 rounded-lg bg-red-500/10 border border-red-500/30 text-xs text-red-200">
                 <AlertTriangle className="w-5 h-5 mx-auto text-red-400" />
                 <div>{gpuError}</div>
               </div>
             ) : (
-              <div className="relative h-full max-w-full aspect-[9/16] flex items-center justify-center">
-                <canvas
-                  ref={canvasRef}
-                  onClick={handleCanvasClick}
-                  className={`max-h-full max-w-full w-auto h-full rounded border border-studio-border bg-black ${
-                    eyedropperActive || clickSubjectLayerId ? "cursor-crosshair ring-2 ring-studio-marigold" : ""
-                  }`}
-                />
-                {compareMode === "split" && (
-                  <input
-                    type="range"
-                    min={0.05}
-                    max={0.95}
-                    step={0.005}
-                    value={splitX}
-                    onChange={(e) => setSplitX(Number(e.target.value))}
-                    aria-label="Split compare slider"
-                    className="absolute inset-x-0 bottom-3 mx-4 accent-amber-400"
-                  />
-                )}
-                {clipConforming && (
-                  <div className="absolute top-2 left-2 px-2 py-1 rounded bg-black/80 border border-studio-marigold/40 text-[10px] text-studio-marigold flex items-center gap-1.5">
-                    <Loader2 className="w-3 h-3 animate-spin" /> Conforming 1080p clip…
-                  </div>
-                )}
-                {(eyedropperActive || clickSubjectLayerId) && (
-                  <div className="absolute top-2 inset-x-2 text-center px-2 py-1 rounded bg-studio-marigold text-black text-[10px] font-semibold shadow">
-                    {clickSubjectLayerId
-                      ? "Click the subject to track with Apple Vision ANE"
-                      : "Click any color on the frame to sample a Pie-Slice swatch"}
-                  </div>
-                )}
+              <canvas ref={canvasRef} className="max-w-full max-h-full object-contain block" />
+            )}
+
+            {clipConforming && (
+              <div className="absolute top-2.5 left-2.5 px-2.5 py-1 rounded-md bg-black/85 border border-amber-400/50 text-[11px] text-amber-300 flex items-center gap-1.5 pointer-events-none">
+                <Loader2 className="w-3.5 h-3.5 animate-spin" /> Conforming 1080p clip…
+              </div>
+            )}
+            {statusToast && (
+              <div className="absolute bottom-3 left-1/2 -translate-x-1/2 bg-[#0c0e13]/92 border border-amber-400 text-slate-100 px-3 py-1.5 rounded-lg text-[12px] max-w-[90%] text-center pointer-events-none shadow-lg">
+                {statusToast}
               </div>
             )}
           </div>
 
-          {/* Transport + Zoom + Scope Toggle */}
-          <div className="shrink-0 px-3 py-2 border-t border-studio-border bg-studio-panel/60 space-y-2">
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                disabled={activeClipInfo?.type !== "video"}
-                onClick={togglePlay}
-                className="p-1.5 rounded bg-studio-bg border border-studio-border text-slate-200 hover:border-studio-marigold disabled:opacity-35"
-              >
-                {isPlaying ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5" />}
-              </button>
-              <input
-                type="range"
-                min={0}
-                max={Math.max(0.1, duration)}
-                step={0.01}
-                value={currentTime}
-                disabled={activeClipInfo?.type !== "video"}
-                onChange={(e) => {
-                  const t = Number(e.target.value);
-                  setCurrentTime(t);
-                  if (videoRef.current) videoRef.current.currentTime = t;
-                }}
-                className="flex-1 accent-amber-400"
-              />
-              <span className="text-[10px] font-mono text-slate-400 w-16 text-right">
-                {currentTime.toFixed(1)}s/{duration.toFixed(1)}s
-              </span>
-              <button
-                type="button"
-                onClick={() => setZoom((z) => (z > 1.05 ? 1 : 2))}
-                title="Toggle 2× Zoom"
-                className="p-1 rounded bg-studio-bg border border-studio-border text-slate-300 hover:text-white"
-              >
-                {zoom > 1.05 ? <ZoomOut className="w-3.5 h-3.5" /> : <ZoomIn className="w-3.5 h-3.5" />}
-              </button>
-              <button
-                type="button"
-                onClick={() => setShowScopes((s) => !s)}
-                title="Toggle GPU Scopes"
-                className={`p-1 rounded border ${
-                  showScopes ? "bg-studio-marigold/20 border-studio-marigold text-studio-marigold" : "bg-studio-bg border-studio-border text-slate-400"
-                }`}
-              >
-                <Activity className="w-3.5 h-3.5" />
-              </button>
-            </div>
+          {/* Playback + Scrubber */}
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              disabled={activeClipInfo?.type !== "video"}
+              onClick={togglePlay}
+              className="px-2.5 py-1 rounded-md bg-[#191d28] hover:bg-[#222736] border border-[#262c3b] text-[11px] font-medium text-slate-100 flex items-center gap-1 disabled:opacity-40"
+            >
+              {isPlaying ? <Pause className="w-3 h-3" /> : <Play className="w-3 h-3" />}
+              {isPlaying ? "Pause" : "Play"}
+            </button>
+            <input
+              type="range"
+              min={0}
+              max={Math.max(0.1, duration)}
+              step={0.01}
+              value={currentTime}
+              disabled={activeClipInfo?.type !== "video"}
+              onChange={(e) => {
+                const t = Number(e.target.value);
+                setCurrentTime(t);
+                if (videoRef.current) videoRef.current.currentTime = t;
+              }}
+              className="flex-1 accent-amber-400 cursor-pointer"
+            />
+            <span className="font-mono text-[11px] text-slate-400 whitespace-nowrap">
+              {fmtTime(currentTime)} / {fmtTime(duration)}
+            </span>
+          </div>
 
-            {showScopes && (
-              <div className="grid grid-cols-2 gap-2">
-                <div className="bg-black border border-studio-border rounded p-1">
-                  <div className="text-[8px] font-mono uppercase text-slate-500 px-1">Luma Waveform</div>
-                  <canvas ref={lumaScopeRef} className="w-full h-16 block" />
-                </div>
-                <div className="bg-black border border-studio-border rounded p-1">
-                  <div className="text-[8px] font-mono uppercase text-slate-500 px-1">RGB Parade</div>
-                  <canvas ref={paradeScopeRef} className="w-full h-16 block" />
-                </div>
+          {/* Live GPU Scopes Box (exact Effects Lab 768×128 RGB Parade / Luma Waveform) */}
+          <div className="shrink-0 bg-[#13161f] border border-[#262c3b] rounded-lg p-1.5">
+            <div className="flex items-center justify-between text-[10px] tracking-wider text-slate-400 mb-1">
+              <span>LIVE GPU SCOPES (computed directly from graded pixels)</span>
+              <div className="inline-flex bg-[#0c0e13] border border-[#262c3b] rounded-[6px] p-[2px] gap-[2px]">
+                {(
+                  [
+                    ["parade", "RGB Parade"],
+                    ["luma", "Luma Waveform"],
+                  ] as const
+                ).map(([sm, lbl]) => (
+                  <button
+                    key={sm}
+                    type="button"
+                    onClick={() => setScopeMode(sm)}
+                    className={`px-2 py-0.5 rounded-[4px] text-[10px] font-semibold ${
+                      scopeMode === sm ? "bg-amber-400 text-black" : "text-slate-400 hover:text-slate-200"
+                    }`}
+                  >
+                    {lbl}
+                  </button>
+                ))}
               </div>
-            )}
-          </div>
-        </div>
-
-        {/* Right: Modular 4-Tab Control Rack */}
-        <div className="flex-1 min-w-0 flex flex-col overflow-hidden">
-          {/* Rack Sub-Tab Bar & Clip Grade Actions */}
-          <div className="shrink-0 px-4 py-2 border-b border-studio-border bg-studio-panel/60 flex items-center justify-between gap-2 flex-wrap">
-            <div className="flex items-center gap-1">
-              {(
-                [
-                  { id: "primary", label: "Primary & Curve", icon: <Sliders className="w-3.5 h-3.5" /> },
-                  { id: "remap", label: `Color Remap (${localClipGrade.grade.remaps.length})`, icon: <Pipette className="w-3.5 h-3.5" /> },
-                  { id: "masks", label: `Masks (${localClipGrade.masks.length})`, icon: <Layers className="w-3.5 h-3.5" /> },
-                  { id: "film", label: "LUT & Optical Film", icon: <Film className="w-3.5 h-3.5" /> },
-                ] as const
-              ).map((t) => (
-                <button
-                  key={t.id}
-                  type="button"
-                  onClick={() => setRackTab(t.id)}
-                  className={`px-2.5 py-1.5 rounded text-[11px] font-medium flex items-center gap-1.5 border ${
-                    rackTab === t.id
-                      ? "bg-studio-marigold text-black border-studio-marigold"
-                      : "bg-studio-bg border-studio-border text-slate-300 hover:text-white"
-                  }`}
-                >
-                  {t.icon} {t.label}
-                </button>
-              ))}
             </div>
-
-            <div className="flex items-center gap-1.5 text-[10px]">
-              {saving && <Loader2 className="w-3 h-3 animate-spin text-studio-marigold" />}
-              {savedNotice && (
-                <span className="text-emerald-400 flex items-center gap-0.5 font-mono">
-                  <Check className="w-3 h-3" /> Saved
-                </span>
-              )}
-              <button
-                type="button"
-                onClick={() => setClipboardGrade(structuredClone(localClipGrade))}
-                className="px-2 py-1 rounded bg-studio-bg border border-studio-border text-slate-300 hover:text-white flex items-center gap-1"
-              >
-                <Copy className="w-3 h-3" /> Copy
-              </button>
-              <button
-                type="button"
-                disabled={!clipboardGrade}
-                onClick={() => clipboardGrade && handleClipGradeChange(structuredClone(clipboardGrade), false)}
-                className="px-2 py-1 rounded bg-studio-bg border border-studio-border text-slate-300 hover:text-white disabled:opacity-35 flex items-center gap-1"
-              >
-                <Clipboard className="w-3 h-3" /> Paste
-              </button>
-              <button
-                type="button"
-                onClick={() => void applyGradeToAllClips()}
-                className="px-2 py-1 rounded bg-studio-bg border border-studio-border text-slate-300 hover:border-studio-marigold/60 hover:text-studio-marigold"
-              >
-                Apply All
-              </button>
-              <button
-                type="button"
-                onClick={() => handleClipGradeChange(createDefaultWgpuClipGrade(), false)}
-                className="px-2 py-1 rounded bg-studio-bg border border-studio-border text-slate-400 hover:text-red-300 flex items-center gap-1"
-              >
-                <RotateCcw className="w-3 h-3" /> Reset Clip
-              </button>
-            </div>
+            <canvas ref={scopeCanvasRef} width={768} height={128} className="w-full h-[96px] block bg-[#07090d] rounded" />
           </div>
+        </section>
 
-          {/* Active Rack Panel */}
-          <div className="flex-1 min-h-0 overflow-y-auto p-4">
-            {rackTab === "primary" && (
-              <PrimaryGradePanel
-                grade={localClipGrade.grade}
-                onChange={(nextGrade, d) => handleClipGradeChange({ ...localClipGrade, grade: nextGrade }, d)}
-              />
-            )}
-            {rackTab === "remap" && (
-              <PieSliceRemapPanel
-                grade={localClipGrade.grade}
-                eyedropperActive={eyedropperActive}
-                onToggleEyedropper={() => {
-                  setClickSubjectLayerId(null);
-                  setEyedropperActive((v) => !v);
-                }}
-                onChange={(nextGrade, d) => handleClipGradeChange({ ...localClipGrade, grade: nextGrade }, d)}
-              />
-            )}
-            {rackTab === "masks" && (
-              <MasksPanel
-                masks={localClipGrade.masks}
-                clickSubjectActive={Boolean(clickSubjectLayerId)}
-                maskJob={maskJob}
-                canRunAiMask={activeClipInfo?.type === "video"}
-                onChange={(nextMasks, d) => handleClipGradeChange({ ...localClipGrade, masks: nextMasks }, d)}
-                onRunAutoPerson={(layerId) => void runVisionMask(layerId, "auto-person")}
-                onToggleClickSubject={(layerId) => {
-                  setEyedropperActive(false);
-                  setClickSubjectLayerId((cur) => (cur === layerId ? null : layerId));
-                }}
-              />
-            )}
-            {rackTab === "film" && (
-              <OpticalFilmPanel
-                availableLuts={availableLuts}
-                lut={localClipGrade.lut}
-                optical={localOptical}
-                onLutChange={(nextLut, d) => handleClipGradeChange({ ...localClipGrade, lut: nextLut }, d)}
-                onOpticalChange={handleOpticalChange}
-              />
-            )}
-          </div>
-        </div>
+        {/* RIGHT SCROLLABLE RACK: ALL 7 COLLAPSIBLE EFFECTS LAB MODULES (0 → 6) */}
+        <aside className="min-h-0 h-full bg-[#13161f] border-l border-[#262c3b] overflow-y-auto overflow-x-hidden px-3 pt-2.5 pb-7 flex flex-col gap-2.5">
+          {/* 0 · Mask Layers (Lightroom Stack) */}
+          <CollapsibleModule
+            title="0 · Mask Layers (Lightroom Stack)"
+            scopeBadge="CLIP"
+            collapsed={collapsedMods.has("masks")}
+            onToggleCollapse={() => toggleMod("masks")}
+            onReset={() => {
+              setSelectedMaskId(null);
+              setMaskPickTarget(false);
+              handleClipGradeChange({ ...localClipGrade, masks: [] }, false);
+            }}
+          >
+            <MasksPanel
+              masks={localClipGrade.masks}
+              selectedMaskId={selectedMaskId}
+              aiFullClip={aiFullClip}
+              maskPickTarget={maskPickTarget}
+              maskJob={maskJob}
+              canRunAiMask={activeClipInfo?.type === "video"}
+              onSelectMask={setSelectedMaskId}
+              onSetAiFullClip={setAiFullClip}
+              onChange={(nextMasks, d) => handleClipGradeChange({ ...localClipGrade, masks: nextMasks }, d)}
+              onRunAutoPerson={() => void runVisionMask("auto-person", 0.5, 0.5)}
+              onToggleClickSubject={() => {
+                setEyedropperMode(null);
+                setMaskPickTarget((v) => !v);
+                if (!maskPickTarget) showToast("Click directly on a person or object in the video to track & mask!", 4500);
+              }}
+            />
+          </CollapsibleModule>
+
+          {/* 1 · Color Balance Wheels */}
+          <CollapsibleModule
+            title="1 · Color Balance Wheels"
+            scopeBadge="CLIP"
+            collapsed={collapsedMods.has("wheels")}
+            onToggleCollapse={() => toggleMod("wheels")}
+            enabled={localClipGrade.grade.enabled}
+            onToggleEnabled={(en) =>
+              handleClipGradeChange({ ...localClipGrade, grade: { ...localClipGrade.grade, enabled: en } }, false)
+            }
+            onReset={() =>
+              handleClipGradeChange(
+                { ...localClipGrade, grade: { ...localClipGrade.grade, wheels: createDefaultWgpuClipGrade().grade.wheels } },
+                false
+              )
+            }
+          >
+            <ColorWheelsSection
+              wheels={localClipGrade.grade.wheels}
+              onChange={(wheels, d) =>
+                handleClipGradeChange({ ...localClipGrade, grade: { ...localClipGrade.grade, wheels } }, d)
+              }
+            />
+          </CollapsibleModule>
+
+          {/* 2 · Tone Curve (Point + Regions) */}
+          <CollapsibleModule
+            title="2 · Tone Curve (Point + Regions)"
+            scopeBadge="CLIP"
+            collapsed={collapsedMods.has("curve")}
+            onToggleCollapse={() => toggleMod("curve")}
+            onReset={() => {
+              const def = createDefaultWgpuClipGrade().grade;
+              handleClipGradeChange(
+                { ...localClipGrade, grade: { ...localClipGrade.grade, curvePoints: def.curvePoints, curveRegions: def.curveRegions } },
+                false
+              );
+            }}
+          >
+            <ToneCurveModule
+              curvePoints={localClipGrade.grade.curvePoints}
+              curveRegions={localClipGrade.grade.curveRegions}
+              onChange={(curvePoints, curveRegions, d) =>
+                handleClipGradeChange(
+                  { ...localClipGrade, grade: { ...localClipGrade.grade, curvePoints, curveRegions } },
+                  d
+                )
+              }
+            />
+          </CollapsibleModule>
+
+          {/* 3 · Dehaze & Core Tone */}
+          <CollapsibleModule
+            title="3 · Dehaze & Core Tone"
+            scopeBadge="CLIP"
+            collapsed={collapsedMods.has("primary")}
+            onToggleCollapse={() => toggleMod("primary")}
+            onReset={() => {
+              const d = createDefaultWgpuClipGrade().grade;
+              handleClipGradeChange(
+                {
+                  ...localClipGrade,
+                  grade: {
+                    ...localClipGrade.grade,
+                    temp: d.temp, tint: d.tint, exposure: d.exposure, contrast: d.contrast,
+                    dehaze: d.dehaze, highlights: d.highlights, shadows: d.shadows, whites: d.whites,
+                    blacks: d.blacks, vibrance: d.vibrance, saturation: d.saturation, kneeStart: d.kneeStart,
+                  },
+                },
+                false
+              );
+            }}
+          >
+            <PrimaryGradePanel
+              grade={localClipGrade.grade}
+              onChange={(grade, d) => handleClipGradeChange({ ...localClipGrade, grade }, d)}
+            />
+          </CollapsibleModule>
+
+          {/* 4 · Selective Color & Pie-Slice Remapper */}
+          <CollapsibleModule
+            title="4 · Selective Color & Pie-Slice Remapper"
+            scopeBadge="CLIP"
+            collapsed={collapsedMods.has("hsl")}
+            onToggleCollapse={() => toggleMod("hsl")}
+            onReset={() => {
+              const def = createDefaultWgpuClipGrade().grade;
+              setEyedropperMode(null);
+              setActiveRemapSlot(0);
+              handleClipGradeChange(
+                { ...localClipGrade, grade: { ...localClipGrade.grade, hsl: def.hsl, remaps: [], isolateSlot: 0 } },
+                false
+              );
+            }}
+          >
+            <PieSliceRemapPanel
+              grade={localClipGrade.grade}
+              activeSlotIndex={activeRemapSlot}
+              eyedropperMode={eyedropperMode}
+              onSelectSlot={setActiveRemapSlot}
+              onSetEyedropperMode={(m) => {
+                setMaskPickTarget(false);
+                setEyedropperMode(m);
+                if (m === "new") showToast("Eyedropper active: click any color on the video to create a swatch!", 4000);
+                else if (m === "repick") showToast("Click on the video to replace the source hue for this swatch.", 4000);
+              }}
+              onChange={(grade, d) => handleClipGradeChange({ ...localClipGrade, grade }, d)}
+            />
+          </CollapsibleModule>
+
+          {/* 5 · 3D .cube LUT (Tetrahedral) */}
+          <CollapsibleModule
+            title="5 · 3D .cube LUT (Tetrahedral)"
+            scopeBadge="CLIP"
+            collapsed={collapsedMods.has("lut")}
+            onToggleCollapse={() => toggleMod("lut")}
+            enabled={localClipGrade.lut.enabled}
+            onToggleEnabled={(en) =>
+              handleClipGradeChange({ ...localClipGrade, lut: { ...localClipGrade.lut, enabled: en } }, false)
+            }
+            onReset={() =>
+              handleClipGradeChange({ ...localClipGrade, lut: createDefaultWgpuClipGrade().lut }, false)
+            }
+          >
+            <LutModuleBody
+              availableLuts={availableLuts}
+              lut={localClipGrade.lut}
+              onChange={(lut, d) => handleClipGradeChange({ ...localClipGrade, lut }, d)}
+              onUploadCubeFile={(f) => void handleCubeUpload(f)}
+            />
+          </CollapsibleModule>
+
+          {/* 6 · Linear-Light Optical Film Stack (WGSL) */}
+          <CollapsibleModule
+            title="6 · Linear-Light Optical Film Stack (WGSL)"
+            scopeBadge="GLOBAL"
+            collapsed={collapsedMods.has("optical")}
+            onToggleCollapse={() => toggleMod("optical")}
+            onReset={() => handleOpticalChange(createDefaultWgpuOptical(), false)}
+          >
+            <OpticalFilmPanel optical={localOptical} onChange={handleOpticalChange} />
+          </CollapsibleModule>
+        </aside>
       </div>
     </div>
   );

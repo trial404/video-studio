@@ -11,6 +11,9 @@ import {
 export const MAX_MASK_LAYERS = 4;
 export const MAX_REMAP_SLOTS = 10;
 
+export const RAINBOW_360 =
+  "linear-gradient(to right, #ff3b30 0%, #ffcc00 17%, #34c759 33%, #32ade6 50%, #007aff 67%, #af52de 83%, #ff3b30 100%)";
+
 export interface WgpuCombinedParams {
   grade: WgpuClipGrade["grade"];
   lut: WgpuClipGrade["lut"];
@@ -19,7 +22,7 @@ export interface WgpuCombinedParams {
 }
 
 export interface WgpuViewState {
-  viewMode: 0 | 1 | 2; // 0 = graded, 1 = split, 2 = raw
+  viewMode: 0 | 1 | 2 | 3 | 4; // 0=Graded, 1=Split Wipe, 2=Raw, 3=Whites Clip (Alt), 4=Blacks Clip (Meta)
   splitX: number;
   zoom: number;
   panX: number;
@@ -33,7 +36,7 @@ export interface ParsedCubeLut {
   data: Float32Array;
 }
 
-export function createRemapSlot(center = 120, overrides: Partial<WgpuRemapSlot> = {}): WgpuRemapSlot {
+export function createRemapSlot(center = 90, overrides: Partial<WgpuRemapSlot> = {}): WgpuRemapSlot {
   const c = ((Math.round(center) % 360) + 360) % 360;
   return {
     id: `remap_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
@@ -80,6 +83,8 @@ export function createMaskLayer(
     satMin: 0.15,
     mattePath: "",
     matteUrl: "",
+    matteStartSec: 0,
+    matteDurationSec: 0,
     ...overrides,
     layerGrade: {
       ...createDefaultWgpuMaskLayerGrade(),
@@ -95,25 +100,13 @@ export function normalizeWgpuClipGrade(raw?: Partial<WgpuClipGrade> | null): Wgp
     grade: {
       ...def.grade,
       ...(raw.grade ?? {}),
-      wheels: {
-        ...def.grade.wheels,
-        ...(raw.grade?.wheels ?? {}),
-      },
-      hsl: {
-        ...def.grade.hsl,
-        ...(raw.grade?.hsl ?? {}),
-      },
-      curveRegions: {
-        ...def.grade.curveRegions,
-        ...(raw.grade?.curveRegions ?? {}),
-      },
+      wheels: { ...def.grade.wheels, ...(raw.grade?.wheels ?? {}) },
+      hsl: { ...def.grade.hsl, ...(raw.grade?.hsl ?? {}) },
+      curveRegions: { ...def.grade.curveRegions, ...(raw.grade?.curveRegions ?? {}) },
       curvePoints: raw.grade?.curvePoints?.length ? raw.grade.curvePoints : def.grade.curvePoints,
       remaps: Array.isArray(raw.grade?.remaps) ? raw.grade.remaps : [],
     },
-    lut: {
-      ...def.lut,
-      ...(raw.lut ?? {}),
-    },
+    lut: { ...def.lut, ...(raw.lut ?? {}) },
     masks: Array.isArray(raw.masks) ? raw.masks : [],
   };
 }
@@ -158,12 +151,115 @@ export function isWgpuOpticalActive(opt?: WgpuOpticalConfig | null): boolean {
   );
 }
 
+/** Exact Effects Lab Capture One / DxO Ring Wheel RGB <-> Polar conversions (matches grade.wgsl). */
+export function wheelRgbToXY(arr?: [number, number, number, number] | number[]): { x: number; y: number } {
+  const r = arr?.[0] ?? 0;
+  const g = arr?.[1] ?? 0;
+  const b = arr?.[2] ?? 0;
+  const x = Math.max(-1, Math.min(1, (r - 0.5 * (g + b)) / 0.975));
+  const y = Math.max(-1, Math.min(1, ((g - b) * 0.8660254) / 0.975));
+  return { x, y };
+}
+
+export function polarToWheelRgb(deg: number, mag: number): [number, number, number] {
+  const rad = ((((deg % 360) + 360) % 360) * Math.PI) / 180;
+  const scale = Math.max(0, Math.min(1, mag)) * 0.65;
+  return [
+    Math.cos(rad) * scale,
+    Math.cos(rad - (2 * Math.PI) / 3) * scale,
+    Math.cos(rad + (2 * Math.PI) / 3) * scale,
+  ];
+}
+
+export function hueGradientCss(baseHue: number): string {
+  const stops: string[] = [];
+  for (let i = 0; i <= 6; i++) {
+    const h = (baseHue - 60 + i * 20 + 360) % 360;
+    stops.push(`hsl(${h}, 92%, 54%) ${Math.round((i / 6) * 100)}%`);
+  }
+  return `linear-gradient(to right, ${stops.join(", ")})`;
+}
+
+export function satGradientCss(baseHue: number, hueOffset: number): string {
+  const shifted = (((baseHue + hueOffset) % 360) + 360) % 360;
+  return `linear-gradient(to right, #4a4f5c 0%, hsl(${Math.round(shifted)}, 50%, 50%) 50%, hsl(${Math.round(shifted)}, 95%, 54%) 100%)`;
+}
+
+export function rgbToHsv(r255: number, g255: number, b255: number): { h: number; s: number; v: number } {
+  const r = r255 / 255;
+  const g = g255 / 255;
+  const b = b255 / 255;
+  const cmax = Math.max(r, g, b);
+  const cmin = Math.min(r, g, b);
+  const d = cmax - cmin;
+  let h = 0;
+  if (d > 1e-6) {
+    if (cmax === r) h = ((((g - b) / d) % 6) + 6) % 6;
+    else if (cmax === g) h = (b - r) / d + 2;
+    else h = (r - g) / d + 4;
+    h *= 60;
+  }
+  const s = cmax > 1e-6 ? d / cmax : 0;
+  return { h, s, v: cmax };
+}
+
+export function hslToHex(hDeg: number, sFrac: number, lFrac = 0.52): string {
+  const h = ((hDeg % 360) + 360) % 360;
+  const s = Math.max(0, Math.min(1, sFrac));
+  const c = (1 - Math.abs(2 * lFrac - 1)) * s;
+  const x = c * (1 - Math.abs(((h / 60) % 2) - 1));
+  const m = lFrac - c / 2;
+  let r = 0, g = 0, b = 0;
+  if (h < 60) [r, g, b] = [c, x, 0];
+  else if (h < 120) [r, g, b] = [x, c, 0];
+  else if (h < 180) [r, g, b] = [0, c, x];
+  else if (h < 240) [r, g, b] = [0, x, c];
+  else if (h < 300) [r, g, b] = [x, 0, c];
+  else [r, g, b] = [c, 0, x];
+  const hex2 = (n: number) => Math.round(Math.max(0, Math.min(255, (n + m) * 255))).toString(16).padStart(2, "0");
+  return `#${hex2(r)}${hex2(g)}${hex2(b)}`.toUpperCase();
+}
+
+export function hexToHueSat(hex: string): { deg: number; mag: number } | null {
+  const m = /^#?([0-9a-f]{6})$/i.exec(String(hex || "").trim());
+  if (!m) return null;
+  const n = parseInt(m[1], 16);
+  const r = ((n >> 16) & 255) / 255;
+  const g = ((n >> 8) & 255) / 255;
+  const b = (n & 255) / 255;
+  const mx = Math.max(r, g, b);
+  const mn = Math.min(r, g, b);
+  const d = mx - mn;
+  let h = 0;
+  if (d > 1e-5) {
+    if (mx === r) h = ((((g - b) / d) % 6) + 6) % 6;
+    else if (mx === g) h = (b - r) / d + 2;
+    else h = (r - g) / d + 4;
+    h *= 60;
+  }
+  const l = (mx + mn) / 2;
+  const s = d > 1e-5 ? d / (1 - Math.abs(2 * l - 1)) : 0;
+  return { deg: h, mag: Math.min(1, s) };
+}
+
+export function hueShortName(deg: number): string {
+  const h = ((deg % 360) + 360) % 360;
+  if (h < 20 || h >= 342) return "Red";
+  if (h < 46) return "Orange";
+  if (h < 72) return "Yellow";
+  if (h < 158) return "Green";
+  if (h < 200) return "Cyan";
+  if (h < 252) return "Blue";
+  if (h < 296) return "Purple";
+  return "Pink";
+}
+
 /** Fritsch-Carlson monotone cubic spline + 4 Lightroom regions -> 256-entry Float32Array (1:1 with python/wgpu_params.py). */
 export function buildMonotoneCurveLut(
   points: Array<[number, number]>,
   regions?: { highlights: number; lights: number; darks: number; shadows: number } | null
 ): Float32Array {
-  const sorted = (points?.length ? points : [[0, 0], [1, 1]] as Array<[number, number]>)
+  const sorted = (points?.length ? points : ([[0, 0], [1, 1]] as Array<[number, number]>))
     .map(([x, y]): [number, number] => [Math.max(0, Math.min(1, Number(x))), Math.max(0, Math.min(1, Number(y)))])
     .sort((a, b) => a[0] - b[0]);
   const clean: Array<[number, number]> = [];
@@ -276,108 +372,127 @@ export function parseCubeText(text: string): ParsedCubeLut {
   return { size, dmin, dmax, data: new Float32Array(vals.slice(0, size * size * size * 4)) };
 }
 
-export function rgbToHueSat(r: number, g: number, b: number): { hue: number; sat: number; lum: number } {
-  const rn = r / 255, gn = g / 255, bn = b / 255;
-  const max = Math.max(rn, gn, bn), min = Math.min(rn, gn, bn);
-  const d = max - min;
-  let hue = 0;
-  if (d > 1e-5) {
-    if (max === rn) hue = (((gn - bn) / d) % 6) * 60;
-    else if (max === gn) hue = ((bn - rn) / d + 2) * 60;
-    else hue = ((rn - gn) / d + 4) * 60;
-  }
-  if (hue < 0) hue += 360;
-  const sat = max > 1e-5 ? d / max : 0;
-  const lum = 0.2126 * rn + 0.7152 * gn + 0.0722 * bn;
-  return { hue: Math.round(hue) % 360, sat, lum };
-}
-
-export function hueToHex(hueDeg: number, sat = 0.88, light = 0.54): string {
-  const h = (((hueDeg % 360) + 360) % 360) / 360;
-  const q = light < 0.5 ? light * (1 + sat) : light + sat - light * sat;
-  const p = 2 * light - q;
-  const f = (t: number) => {
-    const tt = ((t % 1) + 1) % 1;
-    if (tt < 1 / 6) return p + (q - p) * 6 * tt;
-    if (tt < 1 / 2) return q;
-    if (tt < 2 / 3) return p + (q - p) * (2 / 3 - tt) * 6;
-    return p;
-  };
-  const hex = (x: number) => Math.round(x * 255).toString(16).padStart(2, "0");
-  return `#${hex(f(h + 1 / 3))}${hex(f(h))}${hex(f(h - 1 / 3))}`;
-}
-
-export function hexToHue(hex: string): number | null {
-  const clean = hex.trim().replace(/^#/, "");
-  if (!/^[0-9a-fA-F]{6}$/.test(clean)) return null;
-  const r = parseInt(clean.slice(0, 2), 16);
-  const g = parseInt(clean.slice(2, 4), 16);
-  const b = parseInt(clean.slice(4, 6), 16);
-  return rgbToHueSat(r, g, b).hue;
-}
-
-export function drawScopeCanvases(
+/** Exact Effects Lab GPU Scope Renderer (plane 0 = Luma, planes 1..3 = R/G/B, 25/50/75% graticule). */
+export function drawScopeCanvas(
   data: Uint32Array,
   cols: number,
   rows: number,
-  lumaCanvas: HTMLCanvasElement | null,
-  paradeCanvas: HTMLCanvasElement | null
+  mode: "parade" | "luma",
+  canvas: HTMLCanvasElement | null
 ): void {
+  if (!canvas) return;
+  const ctx = canvas.getContext("2d");
+  if (!ctx) return;
+  const cw = cols * 3;
+  const ch = rows;
+  if (canvas.width !== cw || canvas.height !== ch) {
+    canvas.width = cw;
+    canvas.height = ch;
+  }
   const plane = cols * rows;
-  if (lumaCanvas) {
-    const ctx = lumaCanvas.getContext("2d");
-    if (ctx) {
-      if (lumaCanvas.width !== cols || lumaCanvas.height !== rows) {
-        lumaCanvas.width = cols;
-        lumaCanvas.height = rows;
-      }
-      const img = ctx.createImageData(cols, rows);
-      const px = img.data;
-      const base = 3 * plane;
-      for (let y = 0; y < rows; y++) {
-        const sy = rows - 1 - y;
-        for (let x = 0; x < cols; x++) {
-          const cnt = data[base + sy * cols + x];
-          const v = Math.min(255, Math.round(Math.log1p(cnt) * 58));
-          const o = (y * cols + x) * 4;
-          px[o] = Math.round(v * 0.92);
-          px[o + 1] = Math.round(v * 0.85);
-          px[o + 2] = Math.round(v * 0.55);
-          px[o + 3] = 255;
-        }
-      }
-      ctx.putImageData(img, 0, 0);
+  const img = ctx.createImageData(cw, ch);
+  const d = img.data;
+
+  for (const frac of [0.25, 0.5, 0.75]) {
+    const gy = Math.floor((1 - frac) * (ch - 1));
+    for (let x = 0; x < cw; x++) {
+      const o = (gy * cw + x) * 4;
+      d[o] = 35; d[o + 1] = 42; d[o + 2] = 56; d[o + 3] = 255;
     }
   }
-  if (paradeCanvas) {
-    const ctx = paradeCanvas.getContext("2d");
-    if (ctx) {
-      const pw = cols;
-      if (paradeCanvas.width !== pw || paradeCanvas.height !== rows) {
-        paradeCanvas.width = pw;
-        paradeCanvas.height = rows;
-      }
-      const img = ctx.createImageData(pw, rows);
-      const px = img.data;
-      const seg = Math.floor(pw / 3);
-      for (let y = 0; y < rows; y++) {
-        const sy = rows - 1 - y;
-        for (let c = 0; c < 3; c++) {
-          const base = c * plane;
-          for (let sx = 0; sx < seg; sx++) {
-            const srcX = Math.min(cols - 1, Math.floor((sx / seg) * cols));
-            const cnt = data[base + sy * cols + srcX];
-            const v = Math.min(255, Math.round(Math.log1p(cnt) * 62));
-            const o = (y * pw + c * seg + sx) * 4;
-            px[o] = c === 0 ? v : Math.round(v * 0.12);
-            px[o + 1] = c === 1 ? v : Math.round(v * 0.14);
-            px[o + 2] = c === 2 ? v : Math.round(v * 0.16);
-            px[o + 3] = 255;
-          }
+
+  if (mode === "luma") {
+    for (let r = 0; r < rows; r++) {
+      const y = rows - 1 - r;
+      for (let c = 0; c < cols; c++) {
+        const cnt = data[r * cols + c];
+        if (!cnt) continue;
+        const lum = Math.min(255, Math.floor(Math.log1p(cnt) * 62));
+        const x0 = c * 3;
+        for (let k = 0; k < 3; k++) {
+          const o = (y * cw + x0 + k) * 4;
+          d[o] = Math.min(255, Math.floor(lum * 0.85));
+          d[o + 1] = lum;
+          d[o + 2] = Math.min(255, Math.floor(lum * 0.92));
+          d[o + 3] = 255;
         }
       }
-      ctx.putImageData(img, 0, 0);
+    }
+  } else {
+    const colors: Array<[number, number, number]> = [
+      [1.0, 0.28, 0.25],
+      [0.24, 0.95, 0.42],
+      [0.25, 0.62, 1.0],
+    ];
+    for (let chIdx = 0; chIdx < 3; chIdx++) {
+      const base = (chIdx + 1) * plane;
+      const colOffset = chIdx * cols;
+      const [cr, cg, cb] = colors[chIdx];
+      for (let r = 0; r < rows; r++) {
+        const y = rows - 1 - r;
+        for (let c = 0; c < cols; c++) {
+          const cnt = data[base + r * cols + c];
+          if (!cnt) continue;
+          const v = Math.min(255, Math.floor(Math.log1p(cnt) * 66));
+          const o = (y * cw + colOffset + c) * 4;
+          d[o] = Math.min(255, Math.floor(v * cr));
+          d[o + 1] = Math.min(255, Math.floor(v * cg));
+          d[o + 2] = Math.min(255, Math.floor(v * cb));
+          d[o + 3] = 255;
+        }
+      }
     }
   }
+  ctx.putImageData(img, 0, 0);
 }
 
+export type LookPresetId = "neutral" | "film35" | "chungking" | "alpine";
+
+export function buildLookPreset(id: LookPresetId): { clip: WgpuClipGrade; optical: WgpuOpticalConfig } {
+  const clip = createDefaultWgpuClipGrade();
+  const optical = createDefaultWgpuOptical();
+  if (id === "neutral") return { clip, optical };
+  if (id === "film35") {
+    clip.grade.contrast = 0.1;
+    clip.grade.highlights = -0.1;
+    clip.grade.shadows = -0.06;
+    clip.grade.vibrance = 0.12;
+    clip.grade.kneeStart = 0.86;
+    Object.assign(optical, {
+      softnessEnabled: true, softness: 0.35, mtfProtect: 0.9,
+      diffusionEnabled: true, diffusion: 0.44, diffusionThreshold: 0.32,
+      halationEnabled: true, halation: 0.95, halationThreshold: 0.54, halationHue: 10, halationSat: 0.94, halationSpread: 0.72,
+      ghostEnabled: true, ghostStrength: 0.45, ghostOffset: 7.0, ghostAngle: 15, ghostMode: 0 as const, ghostSpread: 0.45,
+      grainEnabled: true, grain: 0.34,
+    });
+    return { clip, optical };
+  }
+  if (id === "chungking") {
+    clip.grade.temp = -0.08;
+    clip.grade.contrast = 0.14;
+    clip.grade.highlights = -0.08;
+    clip.grade.shadows = -0.06;
+    clip.grade.kneeStart = 0.85;
+    clip.lut = { enabled: true, path: "kodak_2383_cool.cube", intensity: 0.55 };
+    Object.assign(optical, {
+      softnessEnabled: true, softness: 0.52, mtfProtect: 0.9,
+      diffusionEnabled: true, diffusion: 0.55, diffusionThreshold: 0.3,
+      halationEnabled: true, halation: 1.25, halationThreshold: 0.5, halationHue: 195, halationSat: 0.9, halationSpread: 0.8,
+      ghostEnabled: true, ghostStrength: 0.75, ghostOffset: 10.0, ghostAngle: 12, ghostMode: 0 as const, ghostSpread: 0.5,
+      coolSplitEnabled: true, coolSplit: 0.55,
+      grainEnabled: true, grain: 0.36,
+    });
+    return { clip, optical };
+  }
+  clip.grade.dehaze = 0.2;
+  clip.grade.contrast = 0.12;
+  clip.grade.vibrance = 0.14;
+  clip.grade.kneeStart = 0.88;
+  clip.lut = { enabled: true, path: "fuji_alpine_chrome.cube", intensity: 0.6 };
+  Object.assign(optical, {
+    softnessEnabled: true, softness: 0.18,
+    halationEnabled: true, halation: 0.35, halationThreshold: 0.66, halationHue: 22, halationSat: 0.85,
+    grainEnabled: true, grain: 0.2,
+  });
+  return { clip, optical };
+}

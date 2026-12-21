@@ -11,7 +11,7 @@ export const WgpuRemapSlotSchema = z.object({
   center: z.number().min(0).max(360).default(120),
   targetHue: z.number().min(0).max(360).default(120),
   halfWidth: z.number().min(4).max(180).default(32),
-  feather: z.number().min(1).max(90).default(18),
+  feather: z.number().min(0).max(90).default(18),
   minSat: z.number().min(0).max(1).default(0.14),
   uniformity: z.number().min(0).max(1).default(0.85),
   satShift: z.number().min(-1).max(1).default(0),
@@ -52,6 +52,8 @@ export const WgpuMaskLayerSchema = z.object({
   satMin: z.number().min(0).max(1).default(0.15),
   mattePath: z.string().default(""),
   matteUrl: z.string().optional(),
+  matteStartSec: z.number().optional(),
+  matteDurationSec: z.number().optional(),
   layerGrade: WgpuMaskLayerGradeSchema.default({}),
 });
 export type WgpuMaskLayer = z.infer<typeof WgpuMaskLayerSchema>;
@@ -137,7 +139,7 @@ export const WgpuOpticalConfigSchema = z.object({
   ghostEnabled: z.boolean().default(false),
   ghostStrength: z.number().min(0).max(2).default(0.55),
   ghostOffset: z.number().min(0).max(40).default(8),
-  ghostAngle: z.number().min(-180).max(180).default(15),
+  ghostAngle: z.number().min(-180).max(360).default(15),
   ghostMode: z.union([z.literal(0), z.literal(1), z.literal(2)]).default(0),
   ghostSpread: z.number().min(0).max(1).default(0.45),
   ghostHueA: z.number().min(0).max(360).default(345),
