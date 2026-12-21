@@ -122,13 +122,15 @@ Give me a blunt, senior-architect diagnosis of:
 
 INBOX_README = """# AI Studio -> Antigravity Inbox
 
-Save directional architecture specs or code change directives from AI Studio here as:
-`YYYY-MM-DD_NN_<short-topic>.md` (example: `2026-12-21_01_sqlite_media_brain.md`).
+Save scoped implementation tickets from AI Studio here using the model-tier naming convention:
+- `YYYY-MM-DD_NN_FAST_<topic>.md` — Cheap/fast model (`<= 3` files, strictly obey `Touch ONLY`, 2-strike stop rule).
+- `YYYY-MM-DD_NN_STD_<topic>.md` — Strong coding model (multi-file state, concurrency, GPU/Python parity).
 
-Then tell Antigravity:
-> Implement `exports/ai-studio-exchange/inbox/<filename>.md`, run `npm run check`, and run `npm run audit:pack` to update `outbox/02_latest_change_packet.md`.
+Execute each ticket in order with the `implement-ticket` skill and commit atomically after `npm run check` passes.
+Run milestone-batched audit packing **once per milestone** (not after every commit):
+`npm run audit:pack -- --base <milestone-start-sha>`
 
-Upload the refreshed `exports/ai-studio-exchange/outbox/02_latest_change_packet.md` back to AI Studio so it can audit the exact diff and verify zero regressions.
+Upload the refreshed `exports/ai-studio-exchange/outbox/02_latest_change_packet.md` back to AI Studio for one combined milestone audit.
 """
 
 

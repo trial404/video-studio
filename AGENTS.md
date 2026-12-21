@@ -15,6 +15,17 @@ Keep this file **under 6 KB** (enforced by `npm run check`). Put subsystem deep 
 - `./run.sh` (or `./run.sh --dev`) — Start local Video Studio (`http://127.0.0.1:8796/`).
 - `npm run verify:local` — Zero-token local M1 pipeline verification (`T1–T7`).
 
+## Execution Speed, Atomic Commits & Model Routing
+- **Atomic commits (Rule of 1):** 1 commit = 1 concern (`<= 3` primary files, `<= 150` net LOC where practical). Never mix unrelated subsystems (Python + React + Node state) in one commit.
+- **Model tier routing (`inbox/`):**
+  - `*_FAST_*.md` -> run on a cheap/fast model; strictly obey `Touch ONLY`. **2-Strike rule:** if `tsc` or Vitest fails twice, STOP immediately and report the exact error instead of looping.
+  - `*_STD_*.md` -> run on a strong coding model (multi-file state, concurrency, GPU/Python parity).
+- **3-Tier verification loop:**
+  - Tier 1 Inner Loop (`< 2s`): iterate with `npx vitest run <target-test-file>`.
+  - Tier 2 Commit Gate (`< 8s`): run `npm run check` once before committing.
+  - Tier 3 Media Bench (`1–4 min`): run `npm run verify:local` **ONLY** when `python/` changed — never for pure `shared/` / `server/` / `src/` edits.
+- **Branch isolation for side-quests:** Put unrelated UI/feature bursts on `git checkout -b feat/<topic>` so `main` and active `inbox/` tickets stay aligned.
+
 ## Non-Negotiable Engineering Invariants (Enforced by Tests & `arch-lint`)
 1. **Never grade or optical-filter proxies.** `mode !== "master"` strips `grade`, `gradeMode`, and `opticalFinish` (`resolve_proxy_safe_finishing` in `python/fast_renderer.py`).
 2. **Master exports require native ORICO originals.** `resolve_true_master_source` refuses `/hrp-proxies/` paths on `mode === "master"`, and `meta.rawDayFolder` must point to `/Volumes/ORICO/...`, never `/hrp-proxies/`.
