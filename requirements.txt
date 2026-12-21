@@ -1,0 +1,17 @@
+numpy>=2.1.0
+scipy>=1.14.0
+pillow>=11.0.0
+torch>=2.5.0
+torchvision>=0.20.0
+transformers>=4.48.0
+accelerate>=1.2.0
+mlx>=0.22.0
+mlx-whisper>=0.4.2
+timm>=1.0.12
+einops>=0.8.0
+opencv-python-headless>=4.10.0
+onnxruntime>=1.20.0
+rembg>=2.0.60
+scenedetect[opencv]>=0.6.5
+opentimelineio>=0.17.0
+huggingface_hub>=0.28.0

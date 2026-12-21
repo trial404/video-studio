@@ -1,0 +1,12 @@
+{
+  "mcpServers": {
+    "video-studio": {
+      "command": "npx",
+      "args": ["tsx", "/ABSOLUTE/PATH/TO/video-studio/mcp/stdio-server.ts"],
+      "env": {
+        "VIDEO_STUDIO_URL": "http://127.0.0.1:8796",
+        "PYTORCH_ENABLE_MPS_FALLBACK": "1"
+      }
+    }
+  }
+}

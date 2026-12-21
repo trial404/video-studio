@@ -1,0 +1,15 @@
+node_modules/
+.venv/
+dist/
+data/cache/
+data/models/
+data/jobs.json
+__pycache__/
+*.pyc
+*.log
+.DS_Store
+exports/
+.env
+.env.local
+
+

@@ -1,0 +1,88 @@
+{
+  "schemaVersion": 1,
+  "createdAt": "2026-12-20T22:28:00Z",
+  "verifiedBy": "multimodal_direct_watch (dailies + trial_10_sheet.jpg)",
+  "trialDir": "$VIDEO_STUDIO_PROXIES_ROOT/_trial_10clips",
+  "clips": {
+    "IMG_0025": {
+      "domain": "gym_training",
+      "notes": "Downward POV walking across grey tiles in blue shorts (non-hiking domain clip).",
+      "usableMoments": [
+        { "inSec": 1.2, "outSec": 9.5, "role": "forward_walk_glide", "safeForLockedRef": false }
+      ]
+    },
+    "IMG_6521": {
+      "domain": "hrp_hiking",
+      "notes": "Seated at stone refuge table eating salami/cheese & talking about first wet day.",
+      "usableMoments": [
+        { "inSec": 5.5, "outSec": 12.1, "role": "selfie_speech_bite", "safeForLockedRef": false },
+        { "inSec": 30.5, "outSec": 38.0, "role": "locked_living", "safeForLockedRef": true },
+        { "inSec": 52.5, "outSec": 59.2, "role": "selfie_speech_bite", "safeForLockedRef": false }
+      ]
+    },
+    "IMG_6539": {
+      "domain": "hrp_hiking",
+      "notes": "Scenic alpine lake pan transitioning into forward mountain trail walk.",
+      "usableMoments": [
+        { "inSec": 0.3, "outSec": 1.4, "role": "mid_pan_glide", "safeForLockedRef": false },
+        { "inSec": 5.0, "outSec": 13.1, "role": "forward_walk_glide", "safeForLockedRef": false }
+      ]
+    },
+    "IMG_6587": {
+      "domain": "hrp_hiking",
+      "notes": "Misty rugged rocky cliff pan.",
+      "usableMoments": [
+        { "inSec": 1.9, "outSec": 7.0, "role": "mid_pan_glide", "safeForLockedRef": false }
+      ]
+    },
+    "IMG_6599": {
+      "domain": "hrp_hiking",
+      "notes": "Tripod/propped foggy ridge shot where David sets camera and stands/walks in mist.",
+      "usableMoments": [
+        { "inSec": 24.0, "outSec": 34.5, "role": "locked_living", "safeForLockedRef": true },
+        { "inSec": 50.0, "outSec": 55.0, "role": "locked_living", "safeForLockedRef": true }
+      ]
+    },
+    "IMG_6627": {
+      "domain": "hrp_hiking",
+      "notes": "Inside rain tent talking directly to camera ('we did it Joe', 'God I'm tired today').",
+      "usableMoments": [
+        { "inSec": 6.0, "outSec": 11.3, "role": "selfie_speech_bite", "safeForLockedRef": false },
+        { "inSec": 14.2, "outSec": 15.8, "role": "selfie_speech_bite", "safeForLockedRef": false }
+      ]
+    },
+    "IMG_6778": {
+      "domain": "hrp_hiking",
+      "notes": "Wide sunlit mountain valley pan with grazing cows mooing (zero human speech; Whisper hallucinated over cows).",
+      "usableMoments": [
+        { "inSec": 1.2, "outSec": 9.3, "role": "mid_pan_glide", "safeForLockedRef": false }
+      ]
+    },
+    "IMG_6809": {
+      "domain": "hrp_hiking",
+      "notes": "Long forest trail walk crossing rushing alpine stream & waterfall (zero human speech; Whisper hallucinated over water).",
+      "usableMoments": [
+        { "inSec": 3.5, "outSec": 12.0, "role": "forward_walk_glide", "safeForLockedRef": false },
+        { "inSec": 56.5, "outSec": 61.0, "role": "forward_walk_glide", "safeForLockedRef": false },
+        { "inSec": 81.5, "outSec": 83.0, "role": "mid_pan_glide", "safeForLockedRef": false }
+      ]
+    },
+    "IMG_6826": {
+      "domain": "hrp_hiking",
+      "notes": "105s locked tripod facing colossal Cirque de Gavarnie wall; must collapse cleanly instead of cloning 30x.",
+      "usableMoments": [
+        { "inSec": 0.5, "outSec": 5.0, "role": "locked_living", "safeForLockedRef": true },
+        { "inSec": 97.0, "outSec": 102.0, "role": "locked_living", "safeForLockedRef": true }
+      ]
+    },
+    "IMG_6853": {
+      "domain": "hrp_hiking",
+      "notes": "90s locked wide sunlit Pyrenees pasture valley; must collapse cleanly instead of cloning 27x.",
+      "usableMoments": [
+        { "inSec": 0.5, "outSec": 5.0, "role": "locked_living", "safeForLockedRef": true },
+        { "inSec": 39.5, "outSec": 44.5, "role": "locked_living", "safeForLockedRef": true },
+        { "inSec": 83.5, "outSec": 88.5, "role": "locked_living", "safeForLockedRef": true }
+      ]
+    }
+  }
+}

@@ -1,0 +1,25 @@
+#!/usr/bin/env bash
+set -euo pipefail
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
+
+# Ensure node (nvm), ffmpeg/ffprobe (Homebrew), and python3 are resolvable even when
+# launched by macOS desktop apps (Codex, Claude, Antigravity) with a minimal PATH.
+EXTRA_PATHS=(
+  "/opt/homebrew/bin"
+  "/usr/local/bin"
+  "/Library/Frameworks/Python.framework/Versions/3.12/bin"
+)
+if [ -d "${HOME}/.nvm/versions/node" ]; then
+  NVM_LATEST="$(ls -1d "${HOME}/.nvm/versions/node"/*/bin 2>/dev/null | sort -V | tail -n 1 || true)"
+  if [ -n "${NVM_LATEST}" ]; then
+    EXTRA_PATHS=("${NVM_LATEST}" "${EXTRA_PATHS[@]}")
+  fi
+fi
+for p in "${EXTRA_PATHS[@]}"; do
+  if [ -d "${p}" ] && [[ ":${PATH}:" != *":${p}:"* ]]; then
+    export PATH="${p}:${PATH}"
+  fi
+done
+
+exec "${REPO_ROOT}/node_modules/.bin/tsx" "${REPO_ROOT}/mcp/stdio-server.ts" "$@"
