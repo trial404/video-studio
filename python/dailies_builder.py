@@ -22,6 +22,7 @@ import json
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
@@ -44,6 +45,38 @@ VIDEO_EXTS = {".mp4", ".mov", ".m4v"}
 IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".webp", ".heic"}
 from common import ORICO_VIDEOS_DIR
 ORICO_VIDEOS_ROOT = ORICO_VIDEOS_DIR
+
+_VT_LOCK = threading.Lock()
+_VT_CHECKED = False
+_VT_AVAILABLE = False
+_SW_FALLBACK_ARGS = ["-c:v", "libx264", "-preset", "ultrafast", "-crf", "30"]
+_VT_HW_ARGS = ["-c:v", "h264_videotoolbox", "-b:v", "650k", "-allow_sw", "1"]
+
+
+def _use_videotoolbox() -> bool:
+    """Probe once per process whether Apple Silicon h264_videotoolbox succeeds in this session."""
+    global _VT_CHECKED, _VT_AVAILABLE
+    with _VT_LOCK:
+        if _VT_CHECKED:
+            return _VT_AVAILABLE
+        _VT_CHECKED = True
+        if sys.platform != "darwin":
+            _VT_AVAILABLE = False
+            return False
+        try:
+            pr = subprocess.run(
+                [
+                    "ffmpeg", "-hide_banner", "-v", "error",
+                    "-f", "lavfi", "-i", "testsrc=duration=0.25:size=288x512:rate=12",
+                    *_VT_HW_ARGS, "-pix_fmt", "yuv420p", "-f", "null", "-",
+                ],
+                capture_output=True,
+                timeout=8,
+            )
+            _VT_AVAILABLE = pr.returncode == 0
+        except Exception:
+            _VT_AVAILABLE = False
+        return _VT_AVAILABLE
 
 
 def _load_font(size: int) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
@@ -243,13 +276,15 @@ def _render_daily_segment(
     else:
         cmd += ["-an"]
 
-    cmd += [
-        "-t", f"{dur:.3f}",
-        "-c:v", "libx264", "-preset", "fast", "-crf", "30",
+    base_tail = [
         "-pix_fmt", "yuv420p", "-shortest",
         str(out_mp4),
     ]
-    r = subprocess.run(cmd, capture_output=True, text=True)
+    use_vt = _use_videotoolbox()
+    vcodec = _VT_HW_ARGS if use_vt else _SW_FALLBACK_ARGS
+    r = subprocess.run([*cmd, "-t", f"{dur:.3f}", *vcodec, *base_tail], capture_output=True, text=True)
+    if (r.returncode != 0 or not out_mp4.exists()) and use_vt:
+        r = subprocess.run([*cmd, "-t", f"{dur:.3f}", *_SW_FALLBACK_ARGS, *base_tail], capture_output=True, text=True)
     if r.returncode != 0 or not out_mp4.exists():
         return idx, None
     return idx, out_mp4
@@ -373,6 +408,12 @@ def build_day_dailies(
     silent_human_jobs: List[Dict[str, Any]] = []
     voice_jobs: List[Dict[str, Any]] = []
 
+    has_non_filler_shots = any(
+        sh.get("visualTier") != "SKIP_FILLER"
+        for asset_meta in clip_index.values()
+        for sh in (asset_meta.get("cleanShots") or [])
+    )
+
     def _window_around_peak(s_in: float, s_out: float, peak: float, max_dur: float) -> Tuple[float, float]:
         span = max(0.5, s_out - s_in)
         if span <= max_dur:
@@ -409,6 +450,8 @@ def build_day_dailies(
                 "voice": [],
             }
             for sh in shots:
+                if has_non_filler_shots and sh.get("visualTier") == "SKIP_FILLER":
+                    continue
                 s_in = float(sh.get("cleanInSec") or 0.0)
                 s_out = min(dur, float(sh.get("cleanOutSec") or dur))
                 if s_out - s_in < 0.55:
@@ -423,11 +466,11 @@ def build_day_dailies(
                 is_talk = bool(sh.get("hasTalkingFace"))
 
                 if atom_role == "selfie_speech_bite" or is_talk:
-                    w_in, w_out = _window_around_peak(s_in, s_out, peak, 4.5)
+                    w_in, w_out = _window_around_peak(s_in, s_out, peak, 3.2)
                     bucket_name = "voice"
                     b_tag = f"VOICE · {fps_tag}"
                 elif atom_role == "silent_human_reaction":
-                    w_in, w_out = _window_around_peak(s_in, s_out, peak, 2.2)
+                    w_in, w_out = _window_around_peak(s_in, s_out, peak, 1.8)
                     bucket_name = "silent_human"
                     b_tag = f"SILENT HUMAN · max {max_hold:.1f}s"
                 elif (
@@ -436,12 +479,12 @@ def build_day_dailies(
                 ) or (
                     not atom_role and motion_cls in ("locked_living_texture", "walk_through_static", "static_subject")
                 ):
-                    w_in, w_out = _window_around_peak(s_in, s_out, peak, 2.6)
+                    w_in, w_out = _window_around_peak(s_in, s_out, peak, 1.8)
                     bucket_name = "locked"
                     lbl = "WALK-THRU" if (atom_role == "walk_through_static" or motion_cls == "walk_through_static") else "LOCKED"
                     b_tag = f"{lbl} · max {max_hold:.1f}s"
                 else:
-                    w_in, w_out = _window_around_peak(s_in, s_out, peak, 2.4)
+                    w_in, w_out = _window_around_peak(s_in, s_out, peak, 1.8)
                     bucket_name = "motion"
                     if motion_cls == "pan_right" or pan_dir == "right":
                         dir_lbl = "PAN ->"
@@ -489,10 +532,10 @@ def build_day_dailies(
                 idxs = sorted({int(round(k * (len(items) - 1) / max(1, cap - 1))) for k in range(cap)})
                 return [items[i] for i in idxs[:cap]]
 
-            locked_jobs.extend(_pick_evenly(clip_buckets["locked"], 3))
-            motion_jobs.extend(_pick_evenly(clip_buckets["motion"], 2))
-            silent_human_jobs.extend(_pick_evenly(clip_buckets["silent_human"], 2))
-            voice_jobs.extend(_pick_evenly(clip_buckets["voice"], 2))
+            locked_jobs.extend(_pick_evenly(clip_buckets["locked"], 2))
+            motion_jobs.extend(_pick_evenly(clip_buckets["motion"], 1))
+            silent_human_jobs.extend(_pick_evenly(clip_buckets["silent_human"], 1))
+            voice_jobs.extend(_pick_evenly(clip_buckets["voice"], 1))
         else:
             windows, is_human = _extract_active_windows(vf, dur, meta)
             target_list = voice_jobs if is_human else motion_jobs
@@ -542,7 +585,7 @@ def build_day_dailies(
             seg_dir = work / prefix
             seg_dir.mkdir(parents=True, exist_ok=True)
             seg_map: Dict[int, Path] = {}
-            with ThreadPoolExecutor(max_workers=2) as pool:
+            with ThreadPoolExecutor(max_workers=4) as pool:
                 futs = [
                     pool.submit(
                         _render_daily_segment,

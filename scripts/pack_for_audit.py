@@ -47,6 +47,7 @@ PIPELINE_FILES = [
     "shared/refSchema.ts",
     "shared/dayAuditSchema.ts",
     "shared/editIrSchema.ts",
+    "python/clip_heuristics.py",
     "python/clip_scanner.py",
     "python/dailies_builder.py",
     "server/indexOrchestrator.ts",
@@ -282,6 +283,7 @@ def write_change_packet(out_path: Path, base_rev: str, head_sha: str, arch_lint_
     range_spec = f"{base_rev}..HEAD" if resolved_base else "HEAD"
 
     log_out = run_git(["log", "-10", "--oneline"]).strip()
+    head_body = run_git(["log", "-1", "--pretty=%B"]).strip()
     if resolved_base:
         diff_stat = run_git(["diff", "--stat", range_spec]).strip()
         diff_full = run_git(["diff", range_spec, "--", ".", ":(exclude)package-lock.json"]).strip()
@@ -306,6 +308,8 @@ def write_change_packet(out_path: Path, base_rev: str, head_sha: str, arch_lint_
     for f in changed_files:
         parts.append(f"  - `{f}`\n")
 
+    if head_body:
+        parts.append("\n## Latest Commit & Verification Report\n```text\n" + head_body + "\n```\n")
     parts.append("\n## Live `arch-lint` Status\n```text\n" + arch_lint_out.strip() + "\n```\n")
     parts.append("\n## Recent Commits\n```text\n" + (log_out or "(none)") + "\n```\n")
     parts.append("\n## Diff Summary\n```text\n" + (diff_stat or "(no diff)") + "\n```\n")

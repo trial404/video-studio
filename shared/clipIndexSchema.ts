@@ -94,6 +94,12 @@ export const CleanShotSchema = z.object({
   focalY: z.number().min(0).max(1).optional(),
   topThirdBrightness: z.enum(["dark", "medium", "bright_fog_sky"]).optional(),
   visualTier: z.enum(["HERO", "USABLE", "SKIP_FILLER"]).optional(),
+  junkReason: z.enum([
+    "accidental_ground_plane",
+    "lens_blocked_or_dark",
+    "blown_out_whiteout",
+    "extreme_shake",
+  ]).optional(),
   cinematicScore: z.number().optional(),
   confidenceFlag: z.string().optional(),
   atomRole: z.enum([

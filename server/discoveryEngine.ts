@@ -84,38 +84,47 @@ const MOTION_ALIASES: Record<string, string[]> = {
   push_in: ["forward_walk"], tilt_up: ["tilt_up_reveal"], pan_left: ["pan_left"], pan_right: ["pan_right"],
 };
 
-export function ensureGranularSubShots(dir: string, idx: DayClipIndex): DayClipIndex {
+export function ensureGranularSubShots(_dir: string, idx: DayClipIndex): DayClipIndex {
+  const alreadyCarved = Object.values(idx.assets).some((a) =>
+    a.cleanShots.some((s) => Boolean(s.atomRole))
+  );
+  if (alreadyCarved) return idx;
+
+  // Pure in-memory fallback only for legacy pre-atom indices (zero fs.writeFileSync on GET)
   let upgraded = false;
   const scales: CleanShot["shotScale"][] = ["wide_scale", "pov_walk", "medium_subject", "tight_detail"];
-  for (const asset of Object.values(idx.assets)) {
+  const nextAssets: Record<string, IndexedAsset> = {};
+  for (const [aid, asset] of Object.entries(idx.assets)) {
     if (asset.cleanShots.length === 1 && !asset.cleanShots[0].hasTalkingFace) {
       const s = asset.cleanShots[0];
       const span = Math.min(s.cleanOutSec, asset.durationSec) - s.cleanInSec;
       if (span > 5.2) {
         const nParts = Math.min(8, maxInt(2, Math.round(span / 3.5)));
         const step = span / nParts;
-        asset.cleanShots = Array.from({ length: nParts }, (_, k) => {
-          const w0 = Number((s.cleanInSec + k * step).toFixed(2));
-          const w1 = Number((s.cleanInSec + (k + 1) * step).toFixed(2));
-          const mid = Number((w0 + 0.52 * (w1 - w0)).toFixed(2));
-          return {
-            ...s,
-            selectId: `${asset.assetId}_s${String(k + 1).padStart(2, "0")}`,
-            cleanInSec: w0,
-            visualPeakSec: s.visualPeakSec >= w0 && s.visualPeakSec <= w1 ? s.visualPeakSec : mid,
-            cleanOutSec: w1,
-            shotScale: s.motionClass === "forward_walk" ? (k % 2 === 0 ? "pov_walk" : "wide_scale") : scales[k % scales.length],
-            description: `${asset.assetId} · ${s.motionClass.replace(/_/g, " ")} (${w0}s–${w1}s)`,
-          };
-        });
+        nextAssets[aid] = {
+          ...asset,
+          cleanShots: Array.from({ length: nParts }, (_, k) => {
+            const w0 = Number((s.cleanInSec + k * step).toFixed(2));
+            const w1 = Number((s.cleanInSec + (k + 1) * step).toFixed(2));
+            const mid = Number((w0 + 0.52 * (w1 - w0)).toFixed(2));
+            return {
+              ...s,
+              selectId: `${asset.assetId}_s${String(k + 1).padStart(2, "0")}`,
+              cleanInSec: w0,
+              visualPeakSec: s.visualPeakSec >= w0 && s.visualPeakSec <= w1 ? s.visualPeakSec : mid,
+              cleanOutSec: w1,
+              shotScale: s.motionClass === "forward_walk" ? (k % 2 === 0 ? "pov_walk" : "wide_scale") : scales[k % scales.length],
+              description: `${asset.assetId} · ${s.motionClass.replace(/_/g, " ")} (${w0}s–${w1}s)`,
+            };
+          }),
+        };
         upgraded = true;
+        continue;
       }
     }
+    nextAssets[aid] = asset;
   }
-  if (upgraded) {
-    try { fs.writeFileSync(path.join(dir, "cache", "clip_index.json"), JSON.stringify(idx, null, 2)); } catch {}
-  }
-  return idx;
+  return upgraded ? { ...idx, assets: nextAssets } : idx;
 }
 function maxInt(a: number, b: number) { return a > b ? a : b; }
 

@@ -1,26 +1,14 @@
 #!/usr/bin/env python3
 """
-Stage-A 30-FPS Local Day Clip Scanner (16GB M1 capped: max_workers=2).
-
-Scans a day's local proxy folder (+ optional Sony stills folder & Garmin .gpx):
-  1. 30-FPS downscaled (160x288) OpenCV optical flow & luma pass:
-     - camera_grab_jerk, camera_stop_tilt, pan_reversal, horizonTiltDeg
-     - locked_living_texture vs still_photo classification
-  2. OpenCV face/mouth & HOG person pass:
-     - tripod_setup_empty, tripod_retrieval_walkback, subject_frame_exit, hasTalkingFace
-  3. 48 kHz audio forensics & sound harvesting:
-     - Short-lived mlx_whisper subprocess (optional --skip-whisper)
-     - false_start (<2.5s isolated opening fragment)
-     - 20-350 Hz wind overload -> wind_contaminated vs clean_field_audio / clean_speech
-     - Extracts >=3.0s wind-free, speech-free ambience to media/sound-bank/harvested/
-     - Crisp transient detection (shutter_click, pole_clack, cowbell) + optional Sony EXIF / GPX pairing
-  4. Contact-grid generator: 1280x1280 4x4 JPEG grids (<day>/cache/grids/<selectId>.jpg)
-     with t=MM:SS.ms burned into every tile.
-
-Writes <day-folder>/cache/clip_index.json matching shared/clipIndexSchema.ts.
+Stage-A Local M1 Day Clip Scanner (`clip_scanner.py` + `clip_heuristics.py`).
+  1. Single-pass `cap.grab()` optical flow (160x288 @ ~7.5fps) + in-memory 540p JPEG sample cache
+  2. Native Apple Vision ANE face pass (`vision_face_detect.swift`)
+  3. 16 kHz audio forensics, ambience harvesting & single-load `mlx_whisper` batch pass
+  4. Zero-reopen contact grids (`cache/grids/*.jpg`), spatial keyframes & `cache/clip_index.json`
 """
 from __future__ import annotations
 
+import io
 import json
 import math
 import os
@@ -39,6 +27,13 @@ import cv2
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont, ImageOps
 
+from clip_heuristics import (
+    classify_ground_or_junk_shot,
+    filter_whisper_words,
+    frame_visual_metrics,
+    infer_shot_scale,
+    merge_and_cap_clean_shots,
+)
 from common import (
     HRP_PROXIES_DIR,
     ORICO_VOLUME_DIR,
@@ -67,62 +62,7 @@ DEFAULT_LIBRARY_ROOTS = [
 STILL_EXTS = {".jpg", ".jpeg", ".png", ".webp"}
 
 
-def _frame_visual_metrics(bgr: np.ndarray) -> Dict[str, Any]:
-    """Compute headless-safe YCrCb close-skin ratio, (focalX, focalY) salience, topThirdBrightness, and sharpness."""
-    h, w = bgr.shape[:2]
-    small = cv2.resize(bgr, (160, max(90, int(round(160 * h / max(1, w))))), interpolation=cv2.INTER_AREA)
-    sh, sw = small.shape[:2]
-    gray = cv2.cvtColor(small, cv2.COLOR_BGR2GRAY)
-
-    # Top-third brightness (for white hook text legibility)
-    top_luma = float(np.mean(gray[: max(1, sh // 3), :]))
-    if top_luma < 95.0:
-        top_bright = "dark"
-    elif top_luma > 175.0:
-        top_bright = "bright_fog_sky"
-    else:
-        top_bright = "medium"
-
-    # Headless-safe YCrCb skin-tone ratio in upper-center region (proxy for close-up selfie)
-    ycrcb = cv2.cvtColor(small, cv2.COLOR_BGR2YCrCb)
-    roi = ycrcb[int(sh * 0.12) : int(sh * 0.72), int(sw * 0.18) : int(sw * 0.82)]
-    skin_mask = (
-        (roi[..., 0] > 55)
-        & (roi[..., 1] >= 133)
-        & (roi[..., 1] <= 173)
-        & (roi[..., 2] >= 77)
-        & (roi[..., 2] <= 127)
-    )
-    skin_ratio = float(np.mean(skin_mask)) if skin_mask.size else 0.0
-
-    # Edge-weighted salience centroid ignoring top 15% sky and bottom 15% gravel
-    edges = cv2.Canny(gray, 55, 145).astype(np.float32)
-    edges[: int(sh * 0.12), :] *= 0.25
-    edges[int(sh * 0.86) :, :] *= 0.25
-    total_e = float(np.sum(edges))
-    if total_e > 100.0:
-        ys, xs = np.indices((sh, sw), dtype=np.float32)
-        fx = float(np.sum(xs * edges) / total_e) / max(1.0, float(sw))
-        fy = float(np.sum(ys * edges) / total_e) / max(1.0, float(sh))
-    else:
-        fx, fy = 0.5, 0.45
-    fx = round(min(0.85, max(0.15, fx)), 3)
-    fy = round(min(0.80, max(0.20, fy)), 3)
-
-    sharpness = float(cv2.Laplacian(gray, cv2.CV_64F).var())
-    contrast = float(np.std(gray))
-    sat = float(np.mean(cv2.cvtColor(small, cv2.COLOR_BGR2HSV)[..., 1]))
-    cinematic_score = round(
-        min(100.0, max(0.0, (min(contrast, 70.0) / 70.0) * 40.0 + (min(sharpness, 600.0) / 600.0) * 35.0 + (min(sat, 120.0) / 120.0) * 25.0)),
-        1,
-    )
-    return {
-        "skinRatio": round(skin_ratio, 4),
-        "focalX": fx,
-        "focalY": fy,
-        "topThirdBrightness": top_bright,
-        "cinematicScore": cinematic_score,
-    }
+_frame_visual_metrics = frame_visual_metrics
 
 
 def _fmt_ts(sec: float) -> str:
@@ -221,87 +161,106 @@ def _run_whisper_subprocess(audio_path: Path) -> List[Dict[str, Any]]:
     return res.get("single", [])
 
 
-def _run_whisper_batch(
-    candidates: List[Tuple[str, Path]],
-    progress_cb: Optional[Callable[[int, int, str], None]] = None,
-) -> Dict[str, List[Dict[str, Any]]]:
-    """
-    Run mlx_whisper across all candidate clips in ONE persistent subprocess so the
-    ~1.6GB whisper-large-v3-turbo weights load onto the M1 GPU exactly ONCE (~15x faster).
-    """
-    if not candidates:
-        return {}
-    results: Dict[str, List[Dict[str, Any]]] = {}
-    with tempfile.TemporaryDirectory(prefix="vs_whisp_batch_") as td:
-        td_path = Path(td)
-        manifest_items: List[Dict[str, str]] = []
-        for aid, vp in candidates:
-            if vp.suffix.lower() == ".wav":
-                wav_p = vp
-            else:
-                wav_p = td_path / f"{aid}.wav"
-                if not _extract_pcm_16k(vp, wav_p):
-                    results[aid] = []
-                    continue
-            manifest_items.append({"aid": aid, "wav": str(wav_p)})
+_WHISPER_STREAM_CODE = (
+    "import inspect, json, sys, gc\n"
+    "import mlx.core as mx\n"
+    "import mlx_whisper\n"
+    "repo = 'mlx-community/whisper-large-v3-turbo'\n"
+    "try: mlx_whisper.transcribe.ModelHolder.get_model(repo, mx.float16)\n"
+    "except Exception: pass\n"
+    "sig = inspect.signature(mlx_whisper.transcribe)\n"
+    "has_kw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values())\n"
+    "extra_kw = {k: v for k, v in (('temperature', 0.0), ('condition_on_previous_text', False), ('no_speech_threshold', 0.6), ('compression_ratio_threshold', 2.2)) if has_kw or k in sig.parameters}\n"
+    "def _ok(s):\n"
+    "    ws = s.get('words') or []\n"
+    "    return bool(ws) and float(s.get('compression_ratio') or 0) <= 2.2 and float(s.get('avg_logprob') or -9) >= -0.95 and not (float(s.get('no_speech_prob') or 0) > 0.45 and float(s.get('avg_logprob') or -9) < -0.60) and (sum(float(w.get('probability', 1.0)) for w in ws) / len(ws)) >= 0.35\n"
+    "lang_hint, idx_it = None, 0\n"
+    "for raw_l in sys.stdin:\n"
+    "    raw_l = raw_l.strip()\n"
+    "    if not raw_l: continue\n"
+    "    idx_it += 1\n"
+    "    it = json.loads(raw_l)\n"
+    "    aid = it['aid']\n"
+    "    try:\n"
+    "        kw = dict(extra_kw)\n"
+    "        if lang_hint and has_kw: kw['language'] = lang_hint\n"
+    "        res = mlx_whisper.transcribe(it['wav'], path_or_hf_repo=repo, word_timestamps=True, **kw)\n"
+    "        words = [{'word': str(w.get('word','')).strip(), 'start': round(float(w.get('start',0)), 3), 'end': round(float(w.get('end',0)), 3)} "
+    "for seg in (res.get('segments') or []) if _ok(seg) for w in (seg.get('words') or []) if str(w.get('word','')).strip()]\n"
+    "        if not lang_hint and len(words) >= 8 and res.get('language'): lang_hint = res['language']\n"
+    "        print(json.dumps({'aid': aid, 'ok': True, 'words': words}), flush=True)\n"
+    "    except Exception as exc:\n"
+    "        print(json.dumps({'aid': aid, 'ok': False, 'words': [], 'err': str(exc)[:180]}), flush=True)\n"
+    "    if idx_it % 12 == 0: gc.collect()\n"
+)
 
-        if not manifest_items:
-            return results
 
-        manifest_path = td_path / "manifest.json"
-        manifest_path.write_text(json.dumps(manifest_items), encoding="utf-8")
-
-        worker_code = (
-            "import json, sys, gc\n"
-            "import mlx.core as mx\n"
-            "import mlx_whisper\n"
-            "items = json.loads(open(sys.argv[1], encoding='utf-8').read())\n"
-            "repo = 'mlx-community/whisper-large-v3-turbo'\n"
-            "for it in items:\n"
-            "    aid = it['aid']\n"
-            "    try:\n"
-            "        res = mlx_whisper.transcribe(it['wav'], path_or_hf_repo=repo, word_timestamps=True)\n"
-            "        words = [{'word': str(w.get('word','')).strip(), 'start': round(float(w.get('start',0)), 3), 'end': round(float(w.get('end',0)), 3)} "
-            "for seg in (res.get('segments') or []) for w in (seg.get('words') or []) if str(w.get('word','')).strip()]\n"
-            "        print(json.dumps({'aid': aid, 'ok': True, 'words': words}), flush=True)\n"
-            "    except Exception as exc:\n"
-            "        print(json.dumps({'aid': aid, 'ok': False, 'words': [], 'err': str(exc)[:180]}), flush=True)\n"
-            "    try:\n"
-            "        if hasattr(mx, 'clear_cache'): mx.clear_cache()\n"
-            "        elif hasattr(mx, 'metal') and hasattr(mx.metal, 'clear_cache'): mx.metal.clear_cache()\n"
-            "    except Exception:\n"
-            "        pass\n"
-            "    gc.collect()\n"
+class _WhisperStreamSession:
+    """Streams WAV paths over stdin to one persistent M1 GPU mlx_whisper worker concurrently with CPU/ANE scan."""
+    def __init__(self, on_done: Optional[Callable[[int, str], None]] = None) -> None:
+        self.results: Dict[str, List[Dict[str, Any]]] = {}
+        self.completed = 0
+        self._on_done = on_done
+        self._proc = subprocess.Popen(
+            [sys.executable, "-c", _WHISPER_STREAM_CODE],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, bufsize=1,
         )
+        self._reader = threading.Thread(target=self._read_loop, daemon=True)
+        self._reader.start()
+
+    def _read_loop(self) -> None:
+        assert self._proc.stdout is not None
+        for line in self._proc.stdout:
+            line = line.strip()
+            if not line.startswith("{"):
+                continue
+            try:
+                ev = json.loads(line)
+                aid = str(ev.get("aid") or "")
+                if aid:
+                    self.results[aid] = ev.get("words") or []
+                    self.completed += 1
+                    if self._on_done:
+                        self._on_done(self.completed, aid)
+            except Exception:
+                continue
+
+    def submit(self, aid: str, wav_path: Path) -> None:
         try:
-            proc = subprocess.Popen(
-                [sys.executable, "-c", worker_code, str(manifest_path)],
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                text=True,
-                bufsize=1,
-            )
-            done = 0
-            total = len(manifest_items)
-            assert proc.stdout is not None
-            for line in proc.stdout:
-                line = line.strip()
-                if not line.startswith("{"):
-                    continue
-                try:
-                    ev = json.loads(line)
-                    aid = str(ev.get("aid") or "")
-                    if aid:
-                        results[aid] = ev.get("words") or []
-                        done += 1
-                        if progress_cb:
-                            progress_cb(done, total, aid)
-                except Exception:
-                    continue
-            proc.wait(timeout=60)
+            if self._proc.stdin and self._proc.poll() is None:
+                self._proc.stdin.write(json.dumps({"aid": aid, "wav": str(wav_path)}) + "\n")
+                self._proc.stdin.flush()
+        except Exception:
+            self.results.setdefault(aid, [])
+
+    def finish(self) -> Dict[str, List[Dict[str, Any]]]:
+        try:
+            if self._proc.stdin:
+                self._proc.stdin.close()
         except Exception:
             pass
-    return results
+        self._reader.join(timeout=300)
+        try:
+            self._proc.wait(timeout=30)
+        except Exception:
+            self._proc.kill()
+        return self.results
+
+
+def _run_whisper_batch(candidates: List[Tuple[str, Path]], progress_cb: Optional[Callable[[int, int, str], None]] = None) -> Dict[str, List[Dict[str, Any]]]:
+    if not candidates:
+        return {}
+    total = len(candidates)
+    with tempfile.TemporaryDirectory(prefix="vs_whisp_batch_") as td:
+        td_path = Path(td)
+        sess = _WhisperStreamSession(on_done=(lambda done, aid: progress_cb(done, total, aid)) if progress_cb else None)
+        for aid, vp in candidates:
+            wp = vp if vp.suffix.lower() == ".wav" else (td_path / f"{aid}.wav")
+            if vp.suffix.lower() == ".wav" or _extract_pcm_16k(vp, wp):
+                sess.submit(aid, wp)
+            else:
+                sess.results[aid] = []
+        return sess.finish()
 
 
 def _extract_pcm_16k(video_path: Path, out_wav: Path) -> bool:
@@ -333,30 +292,19 @@ def analyze_audio_forensics(
     duration_sec: float,
     skip_whisper: bool,
     harvest_dir: Path,
+    keep_wav_path: Optional[Path] = None,
 ) -> Dict[str, Any]:
     """Analyze wind overload (20-350 Hz), speech windows, transients, and harvest clean ambience."""
     with tempfile.TemporaryDirectory(prefix="vs_aud_") as td:
-        wav_path = Path(td) / "mono16k.wav"
+        wav_path = keep_wav_path if keep_wav_path is not None else (Path(td) / "mono16k.wav")
+        empty_aud = {"audioClass": "clean_field_audio", "words": [], "windWindows": [], "transients": [], "harvestedPaths": []}
         if not _extract_pcm_16k(video_path, wav_path):
-            return {
-                "audioClass": "clean_field_audio",
-                "words": [],
-                "windWindows": [],
-                "transients": [],
-                "harvestedPaths": [],
-            }
-
+            return empty_aud
         samples, sr = _read_wav_float(wav_path)
         if len(samples) < sr * 0.25:
-            return {
-                "audioClass": "clean_field_audio",
-                "words": [],
-                "windWindows": [],
-                "transients": [],
-                "harvestedPaths": [],
-            }
+            return empty_aud
 
-        words = [] if skip_whisper else _run_whisper_subprocess(wav_path)
+        words = [] if skip_whisper else filter_whisper_words(_run_whisper_subprocess(wav_path), duration_sec)
 
         # 250ms windows for 20-350 Hz wind rumble vs overall RMS
         win_len = max(1, int(sr * 0.25))
@@ -371,13 +319,14 @@ def analyze_audio_forensics(
             freqs = np.fft.rfftfreq(len(chunk), d=1.0 / sr)
             low_mask = (freqs >= 20.0) & (freqs <= 350.0)
             speech_mask = (freqs >= 300.0) & (freqs <= 3400.0)
-            high_mask = freqs > 350.0
+            high_mask, vhi_mask = freqs > 350.0, freqs > 3600.0
             low_e = float(np.mean(spec[low_mask] ** 2)) if np.any(low_mask) else 0.0
             speech_e = float(np.mean(spec[speech_mask] ** 2)) if np.any(speech_mask) else 0.0
             high_e = float(np.mean(spec[high_mask] ** 2)) if np.any(high_mask) else 1e-9
+            vhi_e = float(np.mean(spec[vhi_mask] ** 2)) if np.any(vhi_mask) else 1e-9
             is_wind = rms > 0.045 and (low_e / max(1e-9, high_e)) > 5.5
             wind_flags.append(is_wind)
-            if rms > 0.025 and not is_wind and speech_e > low_e * 0.65:
+            if rms > 0.025 and not is_wind and speech_e > low_e * 0.65 and speech_e > vhi_e * 3.0:
                 speech_energy_windows += 1
 
         wind_ratio = sum(1 for w in wind_flags if w) / max(1, len(wind_flags))
@@ -433,19 +382,16 @@ def analyze_audio_forensics(
                         harvested_paths.append(str(out_h))
                 clean_run_start = None
 
-        audio_class = (
-            "wind_contaminated"
-            if wind_contaminated
-            else ("clean_speech" if len(words) >= 4 else "clean_field_audio")
+        audio_class = "wind_contaminated" if wind_contaminated else ("clean_speech" if len(words) >= 4 else "clean_field_audio")
+        p90_rms = float(np.percentile(rms_vals, 90)) if rms_vals else 0.0
+        is_dead_silent = (speech_energy_windows == 0 and p90_rms < 0.016) or (
+            speech_energy_windows == 0 and not wind_contaminated and p90_rms < 0.038
         )
         return {
             "audioClass": audio_class,
-            "audioPeaks": [round(float(np.max(np.abs(block))), 4)
-                           for block in np.array_split(samples, min(512, len(samples)))],
-            "words": words,
-            "transients": transients[:12],
-            "harvestedPaths": harvested_paths,
-            "hasSpeechEnergy": speech_energy_windows >= 4,
+            "audioPeaks": [round(float(np.max(np.abs(block))), 4) for block in np.array_split(samples, min(512, len(samples)))],
+            "words": words, "transients": transients[:12], "harvestedPaths": harvested_paths,
+            "hasSpeechEnergy": speech_energy_windows >= 4, "isDeadSilent": is_dead_silent,
         }
 
 
@@ -457,31 +403,16 @@ def analyze_video_motion_and_faces(
     cap = cv2.VideoCapture(str(video_path))
     if not cap.isOpened():
         return {
-            "durationSec": 0.0,
-            "quarantinedZones": [],
-            "horizonTiltDeg": 0.0,
-            "motionClass": "static_subject",
-            "hasTalkingFace": False,
-            "visualPeakSec": 0.5,
-            "focalX": 0.5,
-            "focalY": 0.45,
-            "topThirdBrightness": "medium",
-            "cinematicScore": 50.0,
-            "skinRatio": 0.0,
-            "confidenceFlag": "CONFIRMED_SCENIC_BROLL",
-            "faceDetector": "fallback",
-            "series": {
-                "sampleDt": 0.1,
-                "dx": [],
-                "dy": [],
-                "mag": [],
-                "delta": [],
-                "fgRatio": [],
-                "faces": [],
-            },
+            "durationSec": 0.0, "quarantinedZones": [], "horizonTiltDeg": 0.0, "motionClass": "static_subject",
+            "hasTalkingFace": False, "visualPeakSec": 0.5, "focalX": 0.5, "focalY": 0.45,
+            "topThirdBrightness": "medium", "cinematicScore": 50.0, "skinRatio": 0.0,
+            "confidenceFlag": "CONFIRMED_SCENIC_BROLL", "faceDetector": "fallback",
+            "series": {"sampleDt": 0.1, "dx": [], "dy": [], "mag": [], "topMag": [], "botMag": [], "delta": [], "fgRatio": [], "faces": []},
         }
 
     fps = cap.get(cv2.CAP_PROP_FPS) or 24.0
+    vid_w = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH) or 0)
+    vid_h = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT) or 0)
     total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
     duration_sec = total_frames / max(1.0, fps)
 
@@ -489,29 +420,50 @@ def analyze_video_motion_and_faces(
     dx_series: List[float] = []
     dy_series: List[float] = []
     mag_series: List[float] = []
+    top_mag_series: List[float] = []
+    bot_mag_series: List[float] = []
     delta_series: List[float] = []
     fg_ratio_series: List[float] = []
     hist_series: List[np.ndarray] = []
     tilt_samples: List[float] = []
     metric_samples: List[Dict[str, Any]] = []
+    cached_jpegs: List[Tuple[float, bytes]] = []
 
     frame_idx = 0
     step = max(1, int(round(fps / 7.5)))  # Sample ~7.5 fps for optical flow (~2x faster, catches pans/walks/wrist-flips cleanly)
     sample_dt = step / max(1.0, fps)
     face_stride = max(1, int(round(0.55 / max(0.02, sample_dt))))  # ~1.8 fps for Apple Vision
     metric_every = max(1, total_frames // 5) if total_frames > 0 else 30
+    jpeg_stride = max(1, total_frames // 24) if total_frames > 0 else 15
 
     vision_frames: List[Tuple[int, Path]] = []
     with tempfile.TemporaryDirectory(prefix="vs_vface_") as td:
         td_path = Path(td)
         sample_idx = 0
         while True:
+            need_metric = frame_idx % metric_every == 0 and len(metric_samples) < 5
+            need_flow = frame_idx % step == 0
+            need_jpeg = frame_idx % jpeg_stride == 0 and len(cached_jpegs) < 28
+            if not (need_metric or need_flow or need_jpeg):
+                if not cap.grab():
+                    break
+                frame_idx += 1
+                continue
+
             ret, frame = cap.read()
             if not ret:
                 break
-            if frame_idx % metric_every == 0 and len(metric_samples) < 5:
+            if need_jpeg:
+                fh, fw = frame.shape[:2]
+                kw = min(540, fw)
+                kh = max(1, int(round(kw * fh / max(1, fw))))
+                small_kf = cv2.resize(frame, (kw, kh), interpolation=cv2.INTER_AREA) if kw < fw else frame
+                ok_enc, buf = cv2.imencode(".jpg", small_kf, [int(cv2.IMWRITE_JPEG_QUALITY), 85])
+                if ok_enc:
+                    cached_jpegs.append((round(frame_idx / max(1.0, fps), 2), buf.tobytes()))
+            if need_metric:
                 metric_samples.append(_frame_visual_metrics(frame))
-            if frame_idx % step != 0:
+            if not need_flow:
                 frame_idx += 1
                 continue
 
@@ -532,6 +484,8 @@ def analyze_video_motion_and_faces(
                 dy = float(np.median(flow[..., 1]))
                 fmag = np.sqrt(flow[..., 0] ** 2 + flow[..., 1] ** 2)
                 mag = float(np.mean(fmag))
+                top_mag = float(np.mean(fmag[:96, :]))
+                bot_mag = float(np.mean(fmag[192:, :]))
                 p90 = float(np.percentile(fmag, 90))
                 p20 = float(np.percentile(fmag, 20))
                 fg_ratio = p90 / max(0.08, p20)
@@ -539,12 +493,16 @@ def analyze_video_motion_and_faces(
                 dx_series.append(dx)
                 dy_series.append(dy)
                 mag_series.append(mag)
+                top_mag_series.append(top_mag)
+                bot_mag_series.append(bot_mag)
                 delta_series.append(diff)
                 fg_ratio_series.append(fg_ratio)
             else:
                 dx_series.append(0.0)
                 dy_series.append(0.0)
                 mag_series.append(0.0)
+                top_mag_series.append(0.0)
+                bot_mag_series.append(0.0)
                 delta_series.append(0.0)
                 fg_ratio_series.append(1.0)
 
@@ -598,18 +556,12 @@ def analyze_video_motion_and_faces(
         face_boxes[i] = last_box
 
     quarantined: List[Dict[str, Any]] = []
+    add_q = lambda s, e, r, c: quarantined.append({"startSec": round(s, 2), "endSec": round(e, 2), "reason": r, "confidence": c})
 
     # 1. Camera grab jerk (acceleration spike)
     for i in range(2, len(mag_series)):
         if mag_series[i] > 8.5 and mag_series[i] - mag_series[i - 1] > 4.5:
-            t_s = max(0.0, i * sample_dt - 0.3)
-            t_e = min(duration_sec, i * sample_dt + 0.5)
-            quarantined.append({
-                "startSec": round(t_s, 2),
-                "endSec": round(t_e, 2),
-                "reason": "camera_grab_jerk",
-                "confidence": 0.82,
-            })
+            add_q(max(0.0, i * sample_dt - 0.3), min(duration_sec, i * sample_dt + 0.5), "camera_grab_jerk", 0.82)
 
     # 1b. Wrist-flip blur (sustained extreme flow >= 0.25s, e.g. selfie <-> landscape swing)
     wf_run_start: Optional[int] = None
@@ -620,46 +572,20 @@ def analyze_video_motion_and_faces(
                 wf_run_start = i
         else:
             if wf_run_start is not None and (i - wf_run_start) >= min_wf_samples:
-                quarantined.append({
-                    "startSec": round(max(0.0, wf_run_start * sample_dt - 0.15), 2),
-                    "endSec": round(min(duration_sec, i * sample_dt + 0.15), 2),
-                    "reason": "wrist_flip_blur",
-                    "confidence": 0.85,
-                })
+                add_q(max(0.0, wf_run_start * sample_dt - 0.15), min(duration_sec, i * sample_dt + 0.15), "wrist_flip_blur", 0.85)
             wf_run_start = None
     if wf_run_start is not None and (len(mag_series) - wf_run_start) >= min_wf_samples:
-        quarantined.append({
-            "startSec": round(max(0.0, wf_run_start * sample_dt - 0.15), 2),
-            "endSec": round(duration_sec, 2),
-            "reason": "wrist_flip_blur",
-            "confidence": 0.85,
-        })
+        add_q(max(0.0, wf_run_start * sample_dt - 0.15), duration_sec, "wrist_flip_blur", 0.85)
 
     # 2. Camera stop tilt at clip end (last 1.5s downward pitch)
-    if len(dy_series) > 6:
-        tail_n = max(3, int(1.5 / sample_dt))
-        tail_dy = float(np.mean(dy_series[-tail_n:]))
-        if tail_dy > 2.2:
-            quarantined.append({
-                "startSec": round(max(0.0, duration_sec - 1.5), 2),
-                "endSec": round(duration_sec, 2),
-                "reason": "camera_stop_tilt",
-                "confidence": 0.8,
-            })
+    if len(dy_series) > 6 and float(np.mean(dy_series[-max(3, int(1.5 / sample_dt)) :])) > 2.2:
+        add_q(max(0.0, duration_sec - 1.5), duration_sec, "camera_stop_tilt", 0.8)
 
     # 3. Pan reversal (strong left <-> right flip mid-clip)
     for i in range(4, len(dx_series) - 2):
-        prev_dx = float(np.mean(dx_series[i - 3 : i]))
-        next_dx = float(np.mean(dx_series[i : i + 3]))
+        prev_dx, next_dx = float(np.mean(dx_series[i - 3 : i])), float(np.mean(dx_series[i : i + 3]))
         if abs(prev_dx) > 1.8 and abs(next_dx) > 1.8 and (prev_dx * next_dx < 0):
-            t_s = max(0.0, i * sample_dt - 0.4)
-            t_e = min(duration_sec, i * sample_dt + 0.4)
-            quarantined.append({
-                "startSec": round(t_s, 2),
-                "endSec": round(t_e, 2),
-                "reason": "pan_reversal",
-                "confidence": 0.78,
-            })
+            add_q(max(0.0, i * sample_dt - 0.4), min(duration_sec, i * sample_dt + 0.4), "pan_reversal", 0.78)
             break
 
     # 4. Tripod setup empty & retrieval walkback
@@ -667,22 +593,12 @@ def analyze_video_motion_and_faces(
     if med_mag < 0.7 and len(face_boxes) > 6:
         first_face = next((i for i, b in enumerate(face_boxes) if b is not None), None)
         if first_face is not None and first_face * sample_dt >= 1.2 and first_face < len(face_boxes) * 0.6:
-            quarantined.append({
-                "startSec": 0.0,
-                "endSec": round(first_face * sample_dt, 2),
-                "reason": "tripod_setup_empty",
-                "confidence": 0.75,
-            })
+            add_q(0.0, first_face * sample_dt, "tripod_setup_empty", 0.75)
         tail_faces = [(i, b) for i, b in enumerate(face_boxes[-max(4, int(3.0 / sample_dt)) :]) if b is not None]
         if len(tail_faces) >= 3:
             areas = [b["w"] * b["h"] for _, b in tail_faces]
             if areas[-1] > areas[0] * 1.45 and duration_sec > 4.0:
-                quarantined.append({
-                    "startSec": round(max(0.0, duration_sec - 2.5), 2),
-                    "endSec": round(duration_sec, 2),
-                    "reason": "tripod_retrieval_walkback",
-                    "confidence": 0.74,
-                })
+                add_q(max(0.0, duration_sec - 2.5), duration_sec, "tripod_retrieval_walkback", 0.74)
 
     # Merge overlapping quarantine zones
     quarantined.sort(key=lambda z: (z["startSec"], z["endSec"]))
@@ -718,14 +634,19 @@ def analyze_video_motion_and_faces(
     focal_x = round(float(np.median([m["focalX"] for m in metric_samples])), 3) if metric_samples else 0.5
     focal_y = round(float(np.median([m["focalY"] for m in metric_samples])), 3) if metric_samples else 0.45
     cinematic_score = round(float(np.median([m["cinematicScore"] for m in metric_samples])), 1) if metric_samples else 50.0
+    mean_luma = float(np.median([m.get("meanLuma", 120.0) for m in metric_samples])) if metric_samples else 120.0
+    contrast = float(np.median([m.get("contrast", 40.0) for m in metric_samples])) if metric_samples else 40.0
+    mean_sat = float(np.median([m.get("meanSat", 50.0) for m in metric_samples])) if metric_samples else 50.0
+    top_bot_luma_diff = float(np.median([m.get("topBotLumaDiff", 30.0) for m in metric_samples])) if metric_samples else 30.0
+    upper_struct_lines = int(round(float(np.median([m.get("upperStructLines", 0) for m in metric_samples])))) if metric_samples else 0
+    top_lap_var = float(np.median([m.get("topLapVar", 500.0) for m in metric_samples])) if metric_samples else 500.0
+    bot_lap_var = float(np.median([m.get("botLapVar", 500.0) for m in metric_samples])) if metric_samples else 500.0
+    edge_center_ratio = float(np.median([m.get("edgeCenterRatio", 0.35) for m in metric_samples])) if metric_samples else 0.35
     top_brights = [m["topThirdBrightness"] for m in metric_samples] or ["medium"]
     top_bright = max(set(top_brights), key=top_brights.count)
 
     vision_has_face = any(b is not None for b in face_boxes)
     if (vision_has_face or (not vision_ok and skin_ratio > 0.085)) and len(words) >= 4:
-        has_talking_face = True
-        confidence_flag = "CONFIRMED_TALKING_CLIP"
-    elif len(words) >= 8:
         has_talking_face = True
         confidence_flag = "CONFIRMED_TALKING_CLIP"
     elif vision_has_face and len(words) < 4:
@@ -741,6 +662,9 @@ def analyze_video_motion_and_faces(
 
     return {
         "durationSec": round(duration_sec, 2),
+        "width": vid_w,
+        "height": vid_h,
+        "sourceFps": round(float(fps), 2),
         "quarantinedZones": merged_q,
         "horizonTiltDeg": horizon_tilt,
         "motionClass": motion_class,
@@ -751,6 +675,18 @@ def analyze_video_motion_and_faces(
         "topThirdBrightness": top_bright,
         "cinematicScore": cinematic_score,
         "skinRatio": skin_ratio,
+        "meanLuma": mean_luma,
+        "contrast": contrast,
+        "meanSat": mean_sat,
+        "topBotLumaDiff": top_bot_luma_diff,
+        "upperStructLines": upper_struct_lines,
+        "topLapVar": top_lap_var,
+        "botLapVar": bot_lap_var,
+        "edgeCenterRatio": edge_center_ratio,
+        "medMag": med_mag,
+        "medTopMag": float(np.median(top_mag_series[1:])) if len(top_mag_series) > 1 else 0.0,
+        "medBotMag": float(np.median(bot_mag_series[1:])) if len(bot_mag_series) > 1 else 0.0,
+        "cachedJpegs": cached_jpegs,
         "confidenceFlag": confidence_flag,
         "visionHasFace": bool(vision_has_face),
         "faceDetector": "apple_vision" if vision_ok else "error_needs_host_ane",
@@ -760,6 +696,8 @@ def analyze_video_motion_and_faces(
             "dx": dx_series,
             "dy": dy_series,
             "mag": mag_series,
+            "topMag": top_mag_series,
+            "botMag": bot_mag_series,
             "delta": delta_series,
             "fgRatio": fg_ratio_series,
             "hist": hist_series,
@@ -768,8 +706,18 @@ def analyze_video_motion_and_faces(
     }
 
 
-def _export_keyframe_jpg(video_path: Path, sec: float, out_jpg: Path) -> Optional[str]:
-    """Export one clean full-frame 540px spatial keyframe JPEG at `sec` for crop verification."""
+def _export_keyframe_jpg(
+    video_path: Path,
+    sec: float,
+    out_jpg: Path,
+    cached_jpegs: Optional[List[Tuple[float, bytes]]] = None,
+) -> Optional[str]:
+    """Export one clean full-frame 540px spatial keyframe JPEG at `sec` (0 VideoCapture opens when cached)."""
+    if cached_jpegs:
+        _, jpg_bytes = min(cached_jpegs, key=lambda item: abs(item[0] - sec))
+        out_jpg.parent.mkdir(parents=True, exist_ok=True)
+        out_jpg.write_bytes(jpg_bytes)
+        return str(out_jpg) if out_jpg.exists() else None
     cap = cv2.VideoCapture(str(video_path))
     if not cap.isOpened():
         return None
@@ -790,28 +738,6 @@ def _export_keyframe_jpg(video_path: Path, sec: float, out_jpg: Path) -> Optiona
     return str(out_jpg) if out_jpg.exists() else None
 
 
-def _is_whisper_hallucination_loop(words: List[Dict[str, Any]]) -> bool:
-    """Detect Whisper water/wind noise hallucination loops (e.g., repeated single token or CJK loops)."""
-    if len(words) < 12:
-        return False
-    tokens = [str(w.get("word") or "").strip().lower() for w in words if str(w.get("word") or "").strip()]
-    if len(tokens) < 12:
-        return False
-    unique_ratio = len(set(tokens)) / len(tokens)
-    if unique_ratio < 0.24:
-        return True
-    # Check for 6+ identical consecutive tokens
-    run = 1
-    for a, b in zip(tokens, tokens[1:]):
-        if a == b:
-            run += 1
-            if run >= 6:
-                return True
-        else:
-            run = 1
-    return False
-
-
 def _carve_phone_native_atoms(
     aid: str,
     vp: Path,
@@ -821,21 +747,30 @@ def _carve_phone_native_atoms(
     words: List[Dict[str, Any]],
     grids_dir: Path,
     keyframes_dir: Path,
+    cached_jpegs: Optional[List[Tuple[float, bytes]]] = None,
 ) -> Tuple[List[Dict[str, Any]], str]:
     """
     Carve a single raw video clip into phone-native sub-atoms AFTER Whisper completes so
     speech timestamps attach strictly to the overlapping sub-atom (never poisoning silent
     trail walks or unspoken face reactions inside talking clips).
     """
+    if cached_jpegs is None:
+        cached_jpegs = vis.get("cachedJpegs")
     qzones = sorted(vis.get("quarantinedZones") or [], key=lambda z: z["startSec"])
+    quarantined_dur = sum(max(0.0, float(q.get("endSec") or 0.0) - float(q.get("startSec") or 0.0)) for q in qzones)
+    quarantined_ratio = quarantined_dur / max(0.5, dur)
     series = vis.get("series") or {}
     sdt = float(series.get("sampleDt") or 0.1)
     dx_s: List[float] = series.get("dx") or []
     dy_s: List[float] = series.get("dy") or []
     mag_s: List[float] = series.get("mag") or []
+    top_mag_s: List[float] = series.get("topMag") or []
+    bot_mag_s: List[float] = series.get("botMag") or []
     delta_s: List[float] = series.get("delta") or []
     fg_s: List[float] = series.get("fgRatio") or []
     faces_s: List[Optional[Dict[str, float]]] = series.get("faces") or []
+    clip_jerks = [abs(mag_s[k] - mag_s[k - 1]) for k in range(1, len(mag_s))] or [0.0]
+    clip_p90_jerk = float(np.percentile(clip_jerks, 90))
 
     def window_stats(w0: float, w1: float) -> Dict[str, Any]:
         i0 = max(0, min(len(mag_s), int(w0 / max(0.01, sdt))))
@@ -843,6 +778,8 @@ def _carve_phone_native_atoms(
         if not mag_s or i0 >= len(mag_s):
             return {
                 "mag": 0.3,
+                "topMag": 0.1,
+                "botMag": 0.3,
                 "dx": 0.0,
                 "dy": 0.0,
                 "delta": 0.02,
@@ -853,6 +790,8 @@ def _carve_phone_native_atoms(
                 "peakSec": round((w0 + w1) * 0.5, 2),
             }
         sl_mag = mag_s[i0:i1]
+        sl_top = top_mag_s[i0:i1] if top_mag_s else sl_mag
+        sl_bot = bot_mag_s[i0:i1] if bot_mag_s else sl_mag
         sl_dx = dx_s[i0:i1]
         sl_dy = dy_s[i0:i1]
         sl_delta = delta_s[i0:i1]
@@ -873,6 +812,8 @@ def _carve_phone_native_atoms(
         peak_sec = round(max(w0, min(w1, (i0 + local_peak) * sdt)), 2)
         return {
             "mag": float(np.median(sl_mag)),
+            "topMag": float(np.median(sl_top)) if sl_top else 0.0,
+            "botMag": float(np.median(sl_bot)) if sl_bot else 0.0,
             "dx": float(np.median(sl_dx)),
             "dy": float(np.median(sl_dy)),
             "delta": float(np.median(sl_delta)),
@@ -917,7 +858,7 @@ def _carve_phone_native_atoms(
         for w in words[1:]:
             ws = float(w.get("start") or 0.0)
             we = float(w.get("end") or ws)
-            if ws - b_end >= 1.1:
+            if ws - b_end >= 2.6:
                 if len(cur_words) >= 3:
                     speech_blocks.append((round(b_start, 2), round(b_end, 2)))
                 cur_words = [w]
@@ -952,16 +893,17 @@ def _carve_phone_native_atoms(
     if not typed_spans:
         typed_spans = [(spans[0][0], spans[0][1], bool(speech_blocks))]
 
-    primary_grid = generate_contact_grid(vp, grids_dir / f"{aid}_s01.jpg", spans[0][0], spans[-1][1])
+    primary_grid = generate_contact_grid(
+        vp, grids_dir / f"{aid}_s01.jpg", spans[0][0], spans[-1][1], cached_jpegs=cached_jpegs
+    )
     clean_shots: List[Dict[str, Any]] = []
-    scales_cycle = ["wide_scale", "pov_walk", "medium_subject", "tight_detail"]
-    shot_num = 0
+    edge_center_ratio = float(vis.get("edgeCenterRatio") or 0.0)
 
     hist_s: List[np.ndarray] = series.get("hist") or []
 
     def _local_regime(idx: int) -> str:
-        lo = max(0, idx - 2)
-        hi = min(len(mag_s), idx + 3)
+        lo = max(0, idx - 4)
+        hi = min(len(mag_s), idx + 5)
         if hi <= lo:
             return "locked"
         mm = float(np.median(mag_s[lo:hi]))
@@ -983,10 +925,10 @@ def _carve_phone_native_atoms(
         """
         Split a non-speech span ONLY on real motion-regime, face-presence, or HSV visual changes.
         For continuous unchanging spans (e.g., 90s static tripod or steady trail walk), return at
-        most 2-3 clean representative windows instead of cloning 29 duplicate 3.4s slices!
+        most 2-3 clean representative windows instead of cloning duplicate slices.
         """
         span_len = t1 - t0
-        if span_len <= 6.0 or not mag_s:
+        if span_len <= 9.0 or not mag_s:
             return [(t0, t1)]
         i0 = max(0, min(len(mag_s) - 1, int(t0 / max(0.01, sdt))))
         i1 = max(i0 + 1, min(len(mag_s), int(math.ceil(t1 / max(0.01, sdt)))))
@@ -996,7 +938,7 @@ def _carve_phone_native_atoms(
         anchor_hist = hist_s[i0] if i0 < len(hist_s) else None
         anchor_reg = _local_regime(i0)
         anchor_face = faces_s[i0] is not None if i0 < len(faces_s) else False
-        min_seg_samples = max(4, int(round(1.6 / max(0.02, sdt))))
+        min_seg_samples = max(6, int(round(2.8 / max(0.02, sdt))))
 
         for idx in range(i0 + min_seg_samples, i1):
             if idx - seg_start < min_seg_samples:
@@ -1006,7 +948,7 @@ def _carve_phone_native_atoms(
             hist_drop = False
             if anchor_hist is not None and idx < len(hist_s):
                 sim = float(np.dot(anchor_hist, hist_s[idx]))
-                hist_drop = sim < 0.78
+                hist_drop = sim < 0.68
             if cur_reg != anchor_reg or cur_face != anchor_face or hist_drop:
                 s_start_t = round(max(t0, seg_start * sdt), 2)
                 s_end_t = round(min(t1, idx * sdt), 2)
@@ -1021,32 +963,28 @@ def _carve_phone_native_atoms(
         if t1 - tail_start_t >= 1.0 or not raw_segs:
             raw_segs.append((tail_start_t, round(t1, 2)))
 
-        # Collapse visually unchanging long segments to <=2-3 representative windows (hard cap <=4 per span)
+        # Collapse visually unchanging long segments to <=2-3 representative windows
         out_wins: List[Tuple[float, float]] = []
         for a, b in raw_segs:
             seg_dur = b - a
             if seg_dur <= 12.0:
                 out_wins.append((a, b))
             elif seg_dur <= 30.0:
-                # Opening settled window + mid window
                 out_wins.append((a, round(a + 4.5, 2)))
                 mid = a + seg_dur * 0.52
                 out_wins.append((round(mid, 2), round(min(b, mid + 4.5), 2)))
             else:
-                # Opening settled + mid + late distinct window (3 max, never 29 clones!)
                 out_wins.append((round(a + 0.5, 2), round(a + 5.0, 2)))
                 mid = a + seg_dur * 0.45
                 out_wins.append((round(mid, 2), round(min(b, mid + 4.5), 2)))
                 late = b - 5.0
                 if late > mid + 6.0:
                     out_wins.append((round(late, 2), round(b - 0.3, 2)))
-        return out_wins[:5]
+        return out_wins[:4]
 
     for t0, t1, is_speech_span in typed_spans:
         span_len = t1 - t0
-        if is_speech_span:
-            sub_windows = [(t0, t1)]
-        elif span_len <= 6.0:
+        if is_speech_span or span_len <= 9.0:
             sub_windows = [(t0, t1)]
         else:
             sub_windows = _segment_by_change(t0, t1)
@@ -1067,36 +1005,43 @@ def _carve_phone_native_atoms(
             w_jerk = st["p90Jerk"]
             face_box = st["faceBox"]
             has_face = st["faceRatio"] >= 0.30 and face_box is not None
+            has_speech_face = (st["faceRatio"] >= 0.20 and face_box is not None) or (
+                vis.get("faceDetector") != "apple_vision" and float(vis.get("skinRatio") or 0.0) > 0.085
+            )
+            default_audio_cls = (
+                "wind_contaminated"
+                if aud["audioClass"] == "wind_contaminated"
+                else ("clean_speech" if len(atom_words) >= 3 else "clean_field_audio")
+            )
 
             pan_dir = "none"
             is_walk = False
-            if len(atom_words) >= 3:
+            if len(atom_words) >= 3 and has_speech_face:
                 atom_role = "selfie_speech_bite"
-                has_talking = bool(has_face) or len(atom_words) >= 4
+                has_talking = True
                 motion_cls = "forward_walk" if w_mag >= 0.85 else "static_subject"
                 pan_dir = "forward" if w_mag >= 0.85 else "none"
                 is_walk = w_mag >= 0.85
                 audio_cls = "wind_contaminated" if aud["audioClass"] == "wind_contaminated" else "clean_speech"
                 conf_flag = "CONFIRMED_TALKING_CLIP"
                 max_hold = round(min(6.0, w1 - w0), 2)
-                sc = "medium_subject"
+                sc = infer_shot_scale(face_box, w_mag, max(w_fg, 2.7), is_walk=False, edge_center_ratio=edge_center_ratio)
             elif has_face and len(atom_words) == 0 and (w1 - w0) >= 0.72:
-                # Mined silent human reaction (zero overlapping speech!)
                 atom_role = "silent_human_reaction"
                 has_talking = False
                 motion_cls = "locked_living_texture" if w_mag < 0.55 else "static_subject"
                 pan_dir = "none"
-                audio_cls = "wind_contaminated" if aud["audioClass"] == "wind_contaminated" else "clean_field_audio"
+                audio_cls = default_audio_cls
                 conf_flag = "CONFIRMED_SILENT_HUMAN"
                 max_hold = round(min(2.2, w1 - w0), 2)
-                sc = "medium_subject"
+                sc = infer_shot_scale(face_box, w_mag, max(w_fg, 2.7), is_walk=False, edge_center_ratio=edge_center_ratio)
             elif w_mag < 0.48 and w_fg > 2.6 and w_delta > 0.012:
                 atom_role = "walk_through_static"
                 has_talking = False
                 motion_cls = "walk_through_static"
                 pan_dir = "none"
                 is_walk = True
-                audio_cls = "wind_contaminated" if aud["audioClass"] == "wind_contaminated" else "clean_field_audio"
+                audio_cls = default_audio_cls
                 conf_flag = "CONFIRMED_SCENIC_BROLL"
                 max_hold = 3.5
                 sc = "wide_scale"
@@ -1105,12 +1050,11 @@ def _carve_phone_native_atoms(
                 has_talking = False
                 motion_cls = "locked_living_texture"
                 pan_dir = "none"
-                audio_cls = "wind_contaminated" if aud["audioClass"] == "wind_contaminated" else "clean_field_audio"
+                audio_cls = default_audio_cls
                 conf_flag = "CONFIRMED_SCENIC_BROLL"
                 max_hold = 3.0
-                sc = "wide_scale"
+                sc = infer_shot_scale(face_box, w_mag, w_fg, is_walk=False, edge_center_ratio=edge_center_ratio)
             elif abs(w_dx) > 1.15:
-                # Trim 0.30s pan start/stop acceleration ramps ("mid-motion in, mid-motion out")
                 if (w1 - w0) > 1.6:
                     w0 = round(w0 + 0.30, 2)
                     w1 = round(w1 - 0.30, 2)
@@ -1118,52 +1062,68 @@ def _carve_phone_native_atoms(
                 has_talking = False
                 motion_cls = "pan_right" if w_dx > 0 else "pan_left"
                 pan_dir = "right" if w_dx > 0 else "left"
-                audio_cls = "wind_contaminated" if aud["audioClass"] == "wind_contaminated" else "clean_field_audio"
+                audio_cls = default_audio_cls
                 conf_flag = "CONFIRMED_SCENIC_BROLL"
                 max_hold = 1.6 if w_jerk < 5.0 else 0.7
-                sc = "wide_scale"
+                sc = infer_shot_scale(face_box, w_mag, w_fg, is_walk=False, edge_center_ratio=edge_center_ratio)
             elif w_dy < -1.15:
                 atom_role = "mid_pan_glide"
                 has_talking = False
                 motion_cls = "tilt_up_reveal"
                 pan_dir = "up"
-                audio_cls = "wind_contaminated" if aud["audioClass"] == "wind_contaminated" else "clean_field_audio"
+                audio_cls = default_audio_cls
                 conf_flag = "CONFIRMED_SCENIC_BROLL"
                 max_hold = 1.8
-                sc = "wide_scale"
+                sc = infer_shot_scale(face_box, w_mag, w_fg, is_walk=False, edge_center_ratio=edge_center_ratio)
             elif w_mag >= 0.85:
                 atom_role = "forward_walk_glide"
                 has_talking = False
                 motion_cls = "forward_walk"
                 pan_dir = "forward"
                 is_walk = True
-                audio_cls = "wind_contaminated" if aud["audioClass"] == "wind_contaminated" else "clean_field_audio"
+                audio_cls = default_audio_cls
                 conf_flag = "CONFIRMED_SCENIC_BROLL"
                 max_hold = 2.2 if w_jerk < 5.5 else 0.8
-                sc = "pov_walk"
+                sc = infer_shot_scale(face_box, w_mag, w_fg, is_walk=True, edge_center_ratio=edge_center_ratio)
             else:
                 atom_role = "locked_living"
                 has_talking = False
                 motion_cls = "static_subject"
                 pan_dir = "none"
-                audio_cls = "wind_contaminated" if aud["audioClass"] == "wind_contaminated" else "clean_field_audio"
+                audio_cls = default_audio_cls
                 conf_flag = "CONFIRMED_SCENIC_BROLL"
                 max_hold = 2.5
-                sc = scales_cycle[shot_num % len(scales_cycle)]
+                sc = infer_shot_scale(face_box, w_mag, w_fg, is_walk=False, edge_center_ratio=edge_center_ratio)
 
             if w_jerk >= 7.0:
                 max_hold = min(max_hold, 0.65)
 
-            shot_num += 1
-            sid = f"{aid}_s{shot_num:02d}"
-            peak_sec = round(min(w1, max(w0, st["peakSec"])), 2)
-            kf_path = _export_keyframe_jpg(vp, peak_sec, keyframes_dir / f"{sid}.jpg")
+            eff_mag = max(w_mag, float(vis.get("medMag") or 0.0)) if quarantined_ratio >= 0.35 else w_mag
+            eff_top = float(vis.get("medTopMag") or st["topMag"]) if quarantined_ratio >= 0.35 else st["topMag"]
+            eff_bot = float(vis.get("medBotMag") or st["botMag"]) if quarantined_ratio >= 0.35 else st["botMag"]
+            v_tier, junk_reason, shot_cscore = classify_ground_or_junk_shot(
+                has_face=bool(has_face or has_talking),
+                mean_luma=float(vis.get("meanLuma") or 120.0),
+                contrast=float(vis.get("contrast") or 40.0),
+                mean_sat=float(vis.get("meanSat") or 50.0),
+                top_bot_luma_diff=float(vis.get("topBotLumaDiff") or 30.0),
+                upper_struct_lines=int(vis.get("upperStructLines") or 0),
+                top_lap_var=float(vis.get("topLapVar") or 500.0),
+                bot_lap_var=float(vis.get("botLapVar") or 500.0),
+                med_mag=eff_mag,
+                med_top_mag=eff_top,
+                med_bot_mag=eff_bot,
+                p90_jerk=max(w_jerk, clip_p90_jerk if quarantined_ratio >= 0.35 else 0.0),
+                quarantined_ratio=quarantined_ratio,
+                base_score=float(vis["cinematicScore"]),
+            )
 
+            peak_sec = round(min(w1, max(w0, st["peakSec"])), 2)
             fx = round(min(0.85, max(0.15, face_box["x"] + face_box["w"] * 0.5)), 3) if face_box else vis["focalX"]
             fy = round(min(0.80, max(0.18, face_box["y"] + face_box["h"] * 0.45)), 3) if face_box else vis["focalY"]
 
             shot_obj: Dict[str, Any] = {
-                "selectId": sid,
+                "selectId": f"{aid}_s00",
                 "assetId": aid,
                 "mediaType": "video_clip",
                 "cleanInSec": round(w0, 2),
@@ -1186,23 +1146,27 @@ def _carve_phone_native_atoms(
                 "focalX": fx,
                 "focalY": fy,
                 "topThirdBrightness": vis["topThirdBrightness"],
-                "cinematicScore": vis["cinematicScore"],
+                "cinematicScore": shot_cscore,
                 "confidenceFlag": conf_flag,
             }
+            if v_tier:
+                shot_obj["visualTier"] = v_tier
+            if junk_reason:
+                shot_obj["junkReason"] = junk_reason
             if face_box:
                 shot_obj["faceBox"] = face_box
-            if kf_path:
-                shot_obj["keyframePath"] = kf_path
             clean_shots.append(shot_obj)
 
-    # Hard duplicate-collapse cap per clip: keep all speech bites & silent-human reactions,
-    # and cap purely scenic sub-atoms to <= 8 evenly distributed across the clip so one 85s walk never clones 24x.
-    speech_or_human = [s for s in clean_shots if s.get("atomRole") in ("selfie_speech_bite", "silent_human_reaction")]
-    scenic_only = [s for s in clean_shots if s.get("atomRole") not in ("selfie_speech_bite", "silent_human_reaction")]
-    if len(scenic_only) > 8:
-        idxs = [int(round(k * (len(scenic_only) - 1) / 7.0)) for k in range(8)]
-        kept_scenic = [scenic_only[i] for i in sorted(set(idxs))]
-        clean_shots = sorted(speech_or_human + kept_scenic, key=lambda s: float(s.get("cleanInSec") or 0.0))
+    # Merge adjacent duplicate micro-atoms (gap <= 0.35s, combined <= 8.0s) and cap scenic sub-atoms to <= 3
+    clean_shots = merge_and_cap_clean_shots(clean_shots, max_scenic=3 if dur >= 35.0 else 2)
+    for k, shot_obj in enumerate(clean_shots, 1):
+        sid = f"{aid}_s{k:02d}"
+        shot_obj["selectId"] = sid
+        kf_path = _export_keyframe_jpg(
+            vp, float(shot_obj["visualPeakSec"]), keyframes_dir / f"{sid}.jpg", cached_jpegs=cached_jpegs
+        )
+        if kf_path:
+            shot_obj["keyframePath"] = kf_path
 
     speech_shots = sum(1 for s in clean_shots if s["hasTalkingFace"])
     non_speech_shots = len(clean_shots) - speech_shots
@@ -1222,37 +1186,47 @@ def generate_contact_grid(
     out_jpg: Path,
     in_sec: float,
     out_sec: float,
+    cached_jpegs: Optional[List[Tuple[float, bytes]]] = None,
 ) -> Optional[str]:
     """Generate 1280x1280 4x4 JPEG grid of clean sub-shot with t=MM:SS.ms burned on each tile."""
-    cap = cv2.VideoCapture(str(video_path))
-    if not cap.isOpened():
-        return None
-    fps = cap.get(cv2.CAP_PROP_FPS) or 24.0
     span = max(0.4, out_sec - in_sec)
     tile_w, tile_h = 320, 320
     canvas = Image.new("RGB", (1280, 1280), (13, 14, 17))
     draw = ImageDraw.Draw(canvas)
     font = ImageFont.load_default()
-
+    cap: Optional[cv2.VideoCapture] = None
+    fps = 24.0
+    if not cached_jpegs:
+        cap = cv2.VideoCapture(str(video_path))
+        if not cap.isOpened():
+            return None
+        fps = cap.get(cv2.CAP_PROP_FPS) or 24.0
+    thumb_cache: Dict[int, Image.Image] = {}
     for idx in range(16):
         t = in_sec + (span * idx / 15.0)
-        cap.set(cv2.CAP_PROP_POS_FRAMES, int(round(t * fps)))
-        ret, frame = cap.read()
-        if not ret:
-            continue
-        rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
-        im = Image.fromarray(rgb)
-        im.thumbnail((tile_w, tile_h), Image.Resampling.LANCZOS)
-        gx = (idx % 4) * tile_w + (tile_w - im.width) // 2
-        gy = (idx // 4) * tile_h + (tile_h - im.height) // 2
+        if cached_jpegs:
+            best_i = min(range(len(cached_jpegs)), key=lambda j: abs(cached_jpegs[j][0] - t))
+            im = thumb_cache.get(best_i)
+            if im is None:
+                im = Image.open(io.BytesIO(cached_jpegs[best_i][1])).convert("RGB")
+                im.thumbnail((tile_w, tile_h), Image.Resampling.LANCZOS)
+                thumb_cache[best_i] = im
+        else:
+            assert cap is not None
+            cap.set(cv2.CAP_PROP_POS_FRAMES, int(round(t * fps)))
+            ret, frame = cap.read()
+            if not ret:
+                continue
+            im = Image.fromarray(cv2.cvtColor(frame, cv2.COLOR_BGR2RGB))
+            im.thumbnail((tile_w, tile_h), Image.Resampling.LANCZOS)
+        gx, gy = (idx % 4) * tile_w + (tile_w - im.width) // 2, (idx // 4) * tile_h + (tile_h - im.height) // 2
         canvas.paste(im, (gx, gy))
         lbl = f"t={_fmt_ts(t)}"
-        tx = (idx % 4) * tile_w + 8
-        ty = (idx // 4) * tile_h + 8
+        tx, ty = (idx % 4) * tile_w + 8, (idx // 4) * tile_h + 8
         draw.rectangle([tx - 3, ty - 2, tx + len(lbl) * 7 + 4, ty + 14], fill=(0, 0, 0))
         draw.text((tx, ty), lbl, fill=(255, 165, 38), font=font)
-
-    cap.release()
+    if cap is not None:
+        cap.release()
     out_jpg.parent.mkdir(parents=True, exist_ok=True)
     canvas.save(out_jpg, quality=84)
     return str(out_jpg)
@@ -1431,27 +1405,29 @@ def cmd_scan_day(jargs: Dict[str, Any]) -> Dict[str, Any]:
     raw_video_scans: Dict[str, Tuple[Path, float, Dict[str, Any], Dict[str, Any], Dict[str, Any]]] = {}
     whisper_candidates: List[Tuple[str, Path]] = []
 
+    day_wav_td = tempfile.TemporaryDirectory(prefix="vs_day_wav_")
+    day_wav_dir = Path(day_wav_td.name)
+
     def scan_one_video(vp: Path) -> Tuple[str, Path, float, Dict[str, Any], Dict[str, Any], Dict[str, Any], bool]:
         aid = vp.stem
-        info = probe_media_summary(vp)
-        dur = float(info.get("durationSec") or 0.0)
-        aud = analyze_audio_forensics(vp, aid, dur, skip_whisper=True, harvest_dir=harvest_dir)
         vis = analyze_video_motion_and_faces(vp, [])
-        dur = vis["durationSec"] or dur
-        # Gate Whisper strictly on real speech-band energy or face presence (stop transcribing silent long scenic wind clips!)
-        needs_whisper = (not skip_whisper) and (
+        dur = float(vis.get("durationSec") or 0.0)
+        info = {"width": vis.get("width") or 0, "height": vis.get("height") or 0, "fps": vis.get("sourceFps") or 30.0} if dur > 0 else probe_media_summary(vp)
+        dur = dur or float(info.get("durationSec") or 0.0)
+        shared_wav = day_wav_dir / f"{aid}.wav"
+        aud = analyze_audio_forensics(vp, aid, dur, skip_whisper=True, harvest_dir=harvest_dir, keep_wav_path=shared_wav)
+        needs_whisper = (not skip_whisper) and (not aud.get("isDeadSilent")) and (
             aud.get("hasSpeechEnergy")
             or vis.get("visionHasFace")
             or (vis.get("faceDetector") != "apple_vision" and vis["skinRatio"] > 0.085)
         )
+        if not needs_whisper:
+            shared_wav.unlink(missing_ok=True)
         return aid, vp, dur, info, aud, vis, bool(needs_whisper)
 
-    done = 0
-    face_detector_used = "fallback"
-    vision_ok_clips = 0
-    vision_err_clips = 0
-    first_vision_err: Optional[str] = None
-    with ThreadPoolExecutor(max_workers=2) as pool:
+    done, face_detector_used, vision_ok_clips, vision_err_clips, first_vision_err = 0, "fallback", 0, 0, None
+    whisper_sess = _WhisperStreamSession() if (not skip_whisper and video_files) else None
+    with ThreadPoolExecutor(max_workers=4) as pool:
         v_futs = {pool.submit(scan_one_video, vp): ("video", vp) for vp in video_files}
         s_futs = {pool.submit(scan_still_photo, sp, grids_dir): ("still", sp) for sp in still_files}
         all_futs = {**v_futs, **s_futs}
@@ -1467,50 +1443,45 @@ def cmd_scan_day(jargs: Dict[str, Any]) -> Dict[str, Any]:
                     if not first_vision_err and vis.get("faceDetectorError"):
                         first_vision_err = str(vis["faceDetectorError"])
                 if needs_w:
-                    whisper_candidates.append((aid, vp))
+                    w_src = day_wav_dir / f"{aid}.wav"
+                    cand_p = w_src if w_src.exists() else vp
+                    whisper_candidates.append((aid, cand_p))
+                    if whisper_sess is not None:
+                        whisper_sess.submit(aid, cand_p)
             else:
                 aid, entry = fut.result()
                 indexed_assets[aid] = entry
             done += 1
             emit_progress(5 + int(50 * done / max(1, total)), f"Scanned [{done}/{total}] {aid}")
 
-    if vision_ok_clips > 0:
-        face_detector_used = "apple_vision"
-    elif vision_err_clips > 0:
-        face_detector_used = "error_needs_host_ane"
-    else:
-        face_detector_used = "apple_vision" if vision_bin else "fallback"
-
-    # Single-load batch MLX Whisper pass (loads whisper-large-v3-turbo ONCE on M1 GPU)
+    face_detector_used = "apple_vision" if vision_ok_clips > 0 else ("error_needs_host_ane" if vision_err_clips > 0 else ("apple_vision" if vision_bin else "fallback"))
     whisper_results: Dict[str, List[Dict[str, Any]]] = {}
     transcribed_count = 0
-    if not skip_whisper and whisper_candidates:
-        emit_progress(56, f"Loading Whisper once for {len(whisper_candidates)} clips…")
-        whisper_results = _run_whisper_batch(
-            whisper_candidates,
-            progress_cb=lambda idx_w, tot_w, aid: emit_progress(
-                56 + int(24 * idx_w / max(1, tot_w)),
-                f"Whisper [{idx_w}/{tot_w}] {aid}",
-            ),
-        )
+    if whisper_sess is not None:
+        if whisper_candidates:
+            emit_progress(56, f"Draining pipelined Whisper ({whisper_sess.completed}/{len(whisper_candidates)} completed during scan)…")
+        whisper_results = whisper_sess.finish()
         transcribed_count = sum(1 for w in whisper_results.values() if w)
+    day_wav_td.cleanup()
 
     # Preserve existing transcripts if skip_whisper=True or batch Whisper returned 0 (e.g., no Metal in sandbox)
     preserved_existing = 0
     emit_progress(82, f"Carving phone-native sub-atoms & keyframes ({len(raw_video_scans)} videos)")
-    for idx_v, (aid, (vp, dur, info, aud, vis)) in enumerate(sorted(raw_video_scans.items()), 1):
+
+    def carve_one_clip(item: Tuple[str, Tuple[Path, float, Dict[str, Any], Dict[str, Any], Dict[str, Any]]]) -> Tuple[str, Dict[str, Any], int]:
+        aid, (vp, dur, info, aud, vis) = item
         words = whisper_results.get(aid) or []
+        preserved = 0
         if not words and (skip_whisper or transcribed_count == 0):
             prev_a = prev_assets.get(aid)
             if prev_a and (prev_a.get("transcriptWords") or []):
                 prev_dur = float(prev_a.get("durationSec") or 0.0)
                 if prev_dur <= 0.1 or abs(prev_dur - dur) < 1.5:
                     words = list(prev_a["transcriptWords"])
-                    preserved_existing += 1
+                    preserved = 1
 
-        if words and _is_whisper_hallucination_loop(words):
-            words = []
-
+        words = filter_whisper_words(words, dur)
+        cached_jpegs = vis.pop("cachedJpegs", None)
         clean_shots, clip_conf = _carve_phone_native_atoms(
             aid=aid,
             vp=vp,
@@ -1520,6 +1491,7 @@ def cmd_scan_day(jargs: Dict[str, Any]) -> Dict[str, Any]:
             words=words,
             grids_dir=grids_dir,
             keyframes_dir=keyframes_dir,
+            cached_jpegs=cached_jpegs,
         )
         yaps = (
             _heuristic_yaps(
@@ -1531,7 +1503,7 @@ def cmd_scan_day(jargs: Dict[str, Any]) -> Dict[str, Any]:
             if len(words) >= 12
             else []
         )
-        indexed_assets[aid] = {
+        return aid, {
             "assetId": aid,
             "filename": vp.name,
             "proxyPath": str(vp),
@@ -1547,9 +1519,22 @@ def cmd_scan_day(jargs: Dict[str, Any]) -> Dict[str, Any]:
             "audioPeaks": aud.get("audioPeaks", []),
             "harvestedAudioPaths": aud["harvestedPaths"],
             "confidenceFlag": clip_conf,
-        }
-        if idx_v % 10 == 0 or idx_v == len(raw_video_scans):
-            emit_progress(82 + int(15 * idx_v / max(1, len(raw_video_scans))), f"Carved atoms [{idx_v}/{len(raw_video_scans)}] {aid}")
+        }, preserved
+
+    sorted_items = sorted(raw_video_scans.items())
+    carved_done = 0
+    with ThreadPoolExecutor(max_workers=4) as carve_pool:
+        c_futs = [carve_pool.submit(carve_one_clip, it) for it in sorted_items]
+        for fut in as_completed(c_futs):
+            aid, entry, pres = fut.result()
+            indexed_assets[aid] = entry
+            preserved_existing += pres
+            carved_done += 1
+            if carved_done % 10 == 0 or carved_done == len(sorted_items):
+                emit_progress(
+                    82 + int(15 * carved_done / max(1, len(sorted_items))),
+                    f"Carved atoms [{carved_done}/{len(sorted_items)}] {aid}",
+                )
 
     # Layer-1 sanity gates + Deterministic Handoff Report
     merged_assets: Dict[str, Any] = {}
