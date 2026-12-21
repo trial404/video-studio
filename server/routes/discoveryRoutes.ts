@@ -78,7 +78,7 @@ export async function handleDiscoveryRoutes(ctx: RouteContext): Promise<boolean>
   if (method === "POST" && pathname === "/api/discover-day/slot") {
     const body = await readJsonBody<any>(req);
     try {
-      sendJson(res, 200, { ok: true, ...updateDiscoveredSlot(body) });
+      sendJson(res, 200, { ok: true, ...(await updateDiscoveredSlot(body)) });
     } catch (e: any) {
       sendJson(res, 422, { ok: false, error: e?.message || String(e) });
     }

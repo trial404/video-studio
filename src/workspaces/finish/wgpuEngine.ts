@@ -367,7 +367,8 @@ export class WebGpuEffectsEngine {
     params: WgpuCombinedParams,
     activeLayers: WgpuMaskLayer[],
     frameIdx: number,
-    viewState: WgpuViewState
+    viewState: WgpuViewState,
+    curTimeSec = 0
   ): { optActive: boolean } {
     const g = params.grade;
     const v4 = (a?: number[]) => [a?.[0] || 0, a?.[1] || 0, a?.[2] || 0, a?.[3] || 0];
@@ -429,9 +430,16 @@ export class WebGpuEffectsEngine {
         this.width, this.height, msz.w, msz.h,
         mMap[m.type] || 0, m.invert ? 1 : 0, m.showOverlay ? 1 : 0, m.rangeMode === "hue" ? 1 : 0,
       ]);
+      const mStart = m.matteStartSec ?? 0;
+      const mDur = m.matteDurationSec ?? 0;
+      const outOfMatteWin =
+        m.type === "ai_matte" &&
+        mStart > 0 &&
+        (curTimeSec + 0.001 < mStart || (mDur > 0 && curTimeSec > mStart + mDur + 0.05));
+      const effOpacity = outOfMatteWin ? 0 : m.opacity;
       new Float32Array(mab, 32, 12).set([
         m.geom[0], m.geom[1], m.geom[2], m.geom[3],
-        m.feather, m.opacity, m.expand, m.satMin,
+        m.feather, effOpacity, m.expand, m.satMin,
         i === 0 ? 0 : 1, m.protectMtf ? 1 : 0, 0, 0,
       ]);
       this.device.queue.writeBuffer(this.uMasks[i], 0, mab);
@@ -531,7 +539,11 @@ export class WebGpuEffectsEngine {
       }
     }
 
-    const { optActive } = this._writeParams(params, activeLayers, frameIdx, viewState);
+    const curTimeSec =
+      typeof (source as HTMLVideoElement).currentTime === "number"
+        ? (source as HTMLVideoElement).currentTime || 0
+        : frameIdx / 30;
+    const { optActive } = this._writeParams(params, activeLayers, frameIdx, viewState, curTimeSec);
     const enc = this.device.createCommandEncoder();
     const run2d = (pipe: any, bg: any, tw: number, th: number) => {
       const cp = enc.beginComputePass();

@@ -2,10 +2,10 @@ import fs from "node:fs";
 import path from "node:path";
 import { DayClipIndexSchema, type CleanShot, type DayClipIndex } from "../shared/clipIndexSchema";
 import { runEphemeralAgent, type AgentProviderPref } from "./agentRunner";
-import { compileYapTrialReels } from "./compiler/yapMinerCompiler";
 import { appendTokenLedgerEntry } from "./dayAuditStore";
 import { jobManager, type JobRecord, type JobRunContext } from "./jobManager";
-import { HRP_EDITS_ROOT, ORICO_ROOT } from "./projectStore";
+import { ORICO_ROOT } from "./projectStore";
+import { upsertYapProposalProject } from "./proposalSyncService";
 import { runPythonJob } from "./pythonBridge";
 import { buildRenderStages, renderProjectVideo } from "./remotionRenderer";
 
@@ -397,31 +397,21 @@ export function applyClipIndexOverride(dir: string, ov: ClipIndexOverride): DayC
   return idx;
 }
 
-export function startRenderShortJob(dir: string, yapId: string): JobRecord {
-  const idx = readClipIndex(dir);
-  if (!idx) throw new Error(`No clip_index.json in ${dir}`);
-  const slug = path.basename(dir).toLowerCase().replace(/[^a-z0-9]+/g, "-");
-  const editsRoot = path.join(HRP_EDITS_ROOT, slug.startsWith("day-") ? slug : "day-" + slug);
-  const all = compileYapTrialReels(dir, editsRoot, idx, 24);
-  const match = all.find((y) => y.yapId === yapId);
-  if (!match) throw new Error(`Short candidate ${yapId} is outside 12–75s or not in the index.`);
-
-  if (fs.existsSync(path.join(match.project.meta.editDir, "project.json"))) {
-    match.project.projectId += "__" + Date.now();
-    match.project.meta.editDir = path.join(editsRoot, match.project.projectId);
-  }
-  fs.mkdirSync(match.project.meta.editDir, { recursive: true });
-  const projectJsonPath = path.join(match.project.meta.editDir, "project.json");
-  fs.writeFileSync(projectJsonPath, JSON.stringify(match.project, null, 2), "utf-8");
-
+export async function startRenderShortJob(dir: string, yapId: string): Promise<JobRecord> {
+  const upserted = await upsertYapProposalProject({ dir, yapId, fps: 24 });
   const { job } = jobManager.enqueueJob({
-    projectId: match.project.projectId,
+    projectId: upserted.project.projectId,
     jobType: "render-video",
     label: `Render short · ${yapId}`,
     engine: "VideoToolbox GPU",
     stages: buildRenderStages("proxy"),
     runner: (jobCtx) =>
-      renderProjectVideo({ project: match.project, projectJsonPath, mode: "proxy", jobCtx }),
+      renderProjectVideo({
+        project: upserted.project,
+        projectJsonPath: upserted.projectJsonPath,
+        mode: "proxy",
+        jobCtx,
+      }),
   });
   return job;
 }

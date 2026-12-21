@@ -129,6 +129,12 @@ export function compileNarrativeEdit(
     if (opts.existingProject.meta.colorStripManifestPath) {
       doc.meta.colorStripManifestPath = opts.existingProject.meta.colorStripManifestPath;
     }
+    if (opts.existingProject.meta.wgpuOptical) {
+      doc.meta.wgpuOptical = structuredClone(opts.existingProject.meta.wgpuOptical);
+    }
+    if (opts.existingProject.meta.opticalFinish && !script.opticalFinish) {
+      doc.meta.opticalFinish = structuredClone(opts.existingProject.meta.opticalFinish);
+    }
   }
 
   // Domain-agnostic metadata propagation
@@ -675,6 +681,26 @@ export function compileNarrativeEdit(
       fadeOutFrames: Math.round(fps * 1.2),
       dspProfile: "music_rhodes_bed",
     });
+  }
+
+  if (opts.existingProject) {
+    const prevV1 = opts.existingProject.tracks.find((t) => t.id === "V1_MAIN");
+    if (prevV1) {
+      for (const item of v1.items) {
+        if ((item.type === "video" || item.type === "photo") && !item.wgpuGrade) {
+          const prevMatch = prevV1.items.find(
+            (p) =>
+              (p.type === "video" || p.type === "photo") &&
+              p.assetId === item.assetId &&
+              ((item.sourceBeatId && p.sourceBeatId === item.sourceBeatId) || p.id === item.id)
+          );
+          if (prevMatch && (prevMatch.type === "video" || prevMatch.type === "photo")) {
+            if (prevMatch.wgpuGrade) item.wgpuGrade = structuredClone(prevMatch.wgpuGrade);
+            if (prevMatch.grade && !item.grade) item.grade = structuredClone(prevMatch.grade);
+          }
+        }
+      }
+    }
   }
 
   const lint = lintProject(doc, {

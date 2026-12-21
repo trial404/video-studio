@@ -15,6 +15,70 @@ import { readJsonBody, sendJson, type RouteContext } from "./httpUtils";
 const SHADERS_DIR = path.join(REPO_ROOT, "shaders");
 const LUTS_DIR = path.join(REPO_ROOT, "luts");
 
+export function validateCubeLutText(text: string): { size: number; entries: number } {
+  let size = 0;
+  let entries = 0;
+  for (const rawLine of text.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith("#")) continue;
+    const parts = line.split(/\s+/);
+    const head = parts[0].toUpperCase();
+    if (head === "TITLE") continue;
+    if (head === "LUT_3D_SIZE" && parts.length >= 2) {
+      size = Number.parseInt(parts[1], 10);
+      continue;
+    }
+    if ((head === "DOMAIN_MIN" || head === "DOMAIN_MAX") && parts.length >= 4) {
+      const a = Number(parts[1]);
+      const b = Number(parts[2]);
+      const c = Number(parts[3]);
+      if (!Number.isFinite(a) || !Number.isFinite(b) || !Number.isFinite(c)) {
+        throw new Error(`Invalid ${head} in .cube LUT`);
+      }
+      continue;
+    }
+    if (parts.length >= 3) {
+      const r = Number(parts[0]);
+      const g = Number(parts[1]);
+      const b = Number(parts[2]);
+      if (Number.isFinite(r) && Number.isFinite(g) && Number.isFinite(b)) {
+        entries++;
+      }
+    }
+  }
+  if (!Number.isInteger(size) || size < 2 || size > 129 || entries < size * size * size) {
+    throw new Error(`Invalid .cube LUT (size=${size}, entries=${entries})`);
+  }
+  return { size, entries };
+}
+
+export function saveUploadedCubeLut(
+  rawFilename: string,
+  cubeText: string,
+  lutsDir: string = LUTS_DIR
+): { filename: string; path: string; size: number; luts: string[] } {
+  const trimmed = String(rawFilename || "").trim();
+  if (!trimmed || trimmed.includes("/") || trimmed.includes("\\") || trimmed.includes("..")) {
+    throw new Error("Invalid LUT filename");
+  }
+  const stem = trimmed.replace(/\.cube$/i, "").replace(/[^A-Za-z0-9._-]+/g, "_").replace(/^[._]+|_+$|/g, "");
+  const safeName = `${stem}.cube`;
+  if (!stem || !/^[A-Za-z0-9._-]+\.cube$/.test(safeName) || safeName.startsWith(".")) {
+    throw new Error(`Invalid LUT filename: ${rawFilename}`);
+  }
+  const { size } = validateCubeLutText(cubeText);
+  fs.mkdirSync(lutsDir, { recursive: true });
+  const target = path.join(lutsDir, safeName);
+  const tmp = `${target}.tmp.${process.pid}.${Date.now()}`;
+  fs.writeFileSync(tmp, cubeText, "utf-8");
+  fs.renameSync(tmp, target);
+  const luts = fs
+    .readdirSync(lutsDir)
+    .filter((f) => f.toLowerCase().endsWith(".cube") && !f.startsWith("."))
+    .sort();
+  return { filename: safeName, path: target, size, luts };
+}
+
 function sendPlainAsset(res: RouteContext["res"], filePath: string): boolean {
   if (!fs.existsSync(filePath) || !fs.statSync(filePath).isFile()) return false;
   const buf = fs.readFileSync(filePath);
@@ -30,7 +94,21 @@ function sendPlainAsset(res: RouteContext["res"], filePath: string): boolean {
 
 /** Serves shared `.wgsl` compute shaders and `.cube` LUT library for Tab 3 Chrome WebGPU. */
 export async function handleWgpuStaticRoutes(ctx: RouteContext): Promise<boolean> {
-  const { res, method, pathname } = ctx;
+  const { req, res, method, pathname } = ctx;
+
+  if (method === "POST" && pathname === "/api/luts") {
+    try {
+      const body = await readJsonBody<{ filename?: string; name?: string; content?: string; text?: string }>(req);
+      const rawName = String(body.filename ?? body.name ?? "");
+      const rawText = String(body.content ?? body.text ?? "");
+      const saved = saveUploadedCubeLut(rawName, rawText);
+      sendJson(res, 200, { ok: true, filename: saved.filename, size: saved.size, luts: saved.luts });
+    } catch (e: any) {
+      sendJson(res, 400, { ok: false, error: e?.message || String(e) });
+    }
+    return true;
+  }
+
   if (method !== "GET" && method !== "HEAD") return false;
 
   if (pathname === "/api/luts") {

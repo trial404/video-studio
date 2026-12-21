@@ -11,6 +11,7 @@ import {
   type TimelineAnnotation,
 } from "../shared/schema";
 import { applyStudioOps } from "../shared/ops";
+import { splitDeterministicProjectId } from "../shared/proposalId";
 import { sseBus } from "./sseBus";
 import { MEDIA_ROOT, REFERENCES_ROOT, RAW_VOLUME_ROOT } from "./config";
 
@@ -191,7 +192,9 @@ export class ProjectStore {
   startLibraryWatcher(): void {
     if (!this.watchEnabled || this.libraryWatcher) return;
     try {
-      const watcher = chokidar.watch(HRP_EDITS_ROOT, {
+      const watchRoots = PROJECT_DOMAIN_ROOTS.map((d) => d.rootDir).filter((p) => fs.existsSync(p));
+      if (watchRoots.length === 0) return;
+      const watcher = chokidar.watch(watchRoots, {
         ignoreInitial: true,
         depth: 3,
         ignored: (p: string) =>
@@ -481,19 +484,17 @@ export class ProjectStore {
       return projectId;
     }
 
-    // Refresh index from disk
-    await this.listProjectsAndDays();
-    const found = this.pathById.get(projectId);
-    if (found && fs.existsSync(found)) return found;
-
-    // Try "<group>/<slug>" or "<group>__<slug>" across all domain roots
-    const parts = projectId.includes("/")
-      ? projectId.split("/")
-      : projectId.includes("__")
-        ? projectId.split("__")
-        : null;
-    if (parts && parts.length === 2) {
-      const [group, slug] = parts;
+    // O(1) deterministic "<group>/<slug>" or "<groupSlug>__<proposalSlug>" lookup across all domain roots
+    const slashParts = projectId.includes("/") ? projectId.split("/") : null;
+    const detSplit = !slashParts ? splitDeterministicProjectId(projectId) : null;
+    const pair: [string, string] | null =
+      slashParts && slashParts.length === 2
+        ? [slashParts[0], slashParts[1]]
+        : detSplit
+          ? [detSplit.groupSlug, detSplit.proposalSlug]
+          : null;
+    if (pair) {
+      const [group, slug] = pair;
       const domainMatch = PROJECT_DOMAIN_ROOTS.find((d) => d.groupFolder === group);
       const candidates = domainMatch
         ? [path.join(domainMatch.rootDir, slug, "project.json")]
@@ -506,7 +507,7 @@ export class ProjectStore {
       }
     }
 
-    // Also try direct slug match inside flat domain roots
+    // Also try direct slug match inside flat domain roots in O(1)
     for (const dom of PROJECT_DOMAIN_ROOTS) {
       if (dom.nestedByGroup) continue;
       const candidate = path.join(dom.rootDir, path.basename(projectId), "project.json");
@@ -516,7 +517,84 @@ export class ProjectStore {
       }
     }
 
+    // Fallback: refresh index from disk for legacy non-deterministic projectIds
+    await this.listProjectsAndDays();
+    const found = this.pathById.get(projectId);
+    if (found && fs.existsSync(found)) return found;
+
     return null;
+  }
+
+  peekProjectSync(projectId: string, expectedJsonPath?: string): ProjectDocument | null {
+    const knownPath = this.pathById.get(projectId) || expectedJsonPath;
+    const warm = this.cache.get(projectId);
+    if (warm) {
+      if (!knownPath || fs.existsSync(knownPath)) return warm;
+      this.cache.delete(projectId);
+      this.pathById.delete(projectId);
+      return null;
+    }
+    if (!knownPath || !fs.existsSync(knownPath)) return null;
+    try {
+      const raw = fs.readFileSync(knownPath, "utf8");
+      const parsed = ProjectDocumentSchema.parse(JSON.parse(raw));
+      this.cache.set(parsed.projectId, parsed);
+      this.pathById.set(parsed.projectId, knownPath);
+      return parsed;
+    } catch {
+      return null;
+    }
+  }
+
+  async upsertProjectDocument(
+    doc: ProjectDocument,
+    opts?: { summary?: string; actor?: "user" | "agent" }
+  ): Promise<{ project: ProjectDocument; projectJsonPath: string; created: boolean }> {
+    const parsed = ProjectDocumentSchema.parse(doc);
+    return this.enqueue(parsed.projectId, async () => {
+      const editDir = parsed.meta.editDir;
+      const projectJsonPath = path.join(editDir, "project.json");
+      const created = !fs.existsSync(projectJsonPath);
+      await fs.promises.mkdir(path.join(editDir, "audio"), { recursive: true });
+      await fs.promises.mkdir(path.join(editDir, "renders"), { recursive: true });
+
+      const toSave: ProjectDocument = {
+        ...parsed,
+        updatedAt: new Date().toISOString(),
+      };
+      await this.atomicWriteJson(projectJsonPath, toSave);
+
+      const historyPath = path.join(editDir, "history.json");
+      if (!fs.existsSync(historyPath)) {
+        const emptyHistory: HistoryFile = { schemaVersion: 1, cursor: 0, entries: [] };
+        await this.atomicWriteJson(historyPath, emptyHistory);
+      }
+
+      this.cache.set(toSave.projectId, toSave);
+      this.pathById.set(toSave.projectId, projectJsonPath);
+      this.ensureWatcher(toSave.projectId, projectJsonPath);
+
+      const undoInfo = await this.getUndoInfo(toSave.projectId);
+      const actor = opts?.actor ?? "agent";
+      const summary =
+        opts?.summary?.trim() || (created ? `Created ${toSave.meta.title}` : `Updated ${toSave.meta.title}`);
+      sseBus.broadcast(
+        "project_updated",
+        {
+          projectId: toSave.projectId,
+          revision: toSave.revision,
+          actor,
+          summary,
+          project: toSave,
+          undoInfo,
+        },
+        toSave.projectId
+      );
+      if (created) {
+        sseBus.broadcast("projects_changed", { ts: Date.now() });
+      }
+      return { project: toSave, projectJsonPath, created };
+    });
   }
 
   async getProject(projectId: string): Promise<ProjectDocument | null> {

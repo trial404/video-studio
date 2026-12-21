@@ -87,7 +87,7 @@ export const FinishColorWorkspace: React.FC<{ isActive: boolean }> = ({ isActive
   // Collapsible rack state (exact Effects Lab modules 0..6)
   const [collapsedMods, setCollapsedMods] = useState<Set<ModId>>(() => new Set());
   const [selectedMaskId, setSelectedMaskId] = useState<string | null>(null);
-  const [aiFullClip, setAiFullClip] = useState(false);
+  const [aiFullClip, setAiFullClip] = useState(true);
   const [activeRemapSlot, setActiveRemapSlot] = useState(0);
   const [eyedropperMode, setEyedropperMode] = useState<EyedropperMode>(null);
   const [maskPickTarget, setMaskPickTarget] = useState(false);
@@ -272,6 +272,14 @@ export const FinishColorWorkspace: React.FC<{ isActive: boolean }> = ({ isActive
   useEffect(() => {
     return () => {
       if (rafRef.current) cancelAnimationFrame(rafRef.current);
+      if (saveTimerRef.current) window.clearTimeout(saveTimerRef.current);
+      if (statusTimerRef.current) window.clearTimeout(statusTimerRef.current);
+      for (const mv of matteVideosRef.current.values()) {
+        mv.pause();
+        mv.removeAttribute("src");
+        mv.remove();
+      }
+      matteVideosRef.current.clear();
       engineRef.current?.destroy();
       engineRef.current = null;
     };
@@ -678,7 +686,7 @@ export const FinishColorWorkspace: React.FC<{ isActive: boolean }> = ({ isActive
   // Run Apple Vision ANE masker (exact Effects Lab streaming progress + auto-append new AI layer)
   const runVisionMask = useCallback(
     async (mode: "auto-person" | "click-subject", x = 0.5, y = 0.5) => {
-      if (!project || !activeClipInfo) return;
+      if (!project || !activeClipInfo || clipConforming) return;
       if (paramsRef.current.masks.length >= MAX_MASK_LAYERS) {
         showToast(`Maximum ${MAX_MASK_LAYERS} mask layers reached. Delete a layer first.`);
         return;
@@ -741,7 +749,10 @@ export const FinishColorWorkspace: React.FC<{ isActive: boolean }> = ({ isActive
           matteDurationSec: finalData.durationSec ?? (aiFullClip ? duration : 15),
         });
         setSelectedMaskId(layer.id);
-        handleClipGradeChange({ ...localClipGrade, masks: [...curMasks, layer] }, false);
+        handleClipGradeChange(
+          { grade: paramsRef.current.grade, lut: paramsRef.current.lut, masks: [...curMasks, layer] },
+          false
+        );
         showToast(
           `Locked ${layer.name} (${finalData.coveragePct}% area · ${finalData.maskedFrames}/${finalData.frames}f) · Press O to toggle red overlay`,
           5000
@@ -752,7 +763,7 @@ export const FinishColorWorkspace: React.FC<{ isActive: boolean }> = ({ isActive
       }
       setMaskJob(null);
     },
-    [project, activeClipInfo, aiFullClip, duration, localClipGrade, handleClipGradeChange, showToast]
+    [project, activeClipInfo, clipConforming, aiFullClip, duration, handleClipGradeChange, showToast]
   );
 
   // Zoom-aware 3x3 pixel eyedropper (exact Effects Lab formula)
@@ -861,14 +872,38 @@ export const FinishColorWorkspace: React.FC<{ isActive: boolean }> = ({ isActive
 
   const handleCubeUpload = async (file: File) => {
     try {
-      const parsed = parseCubeText(await file.text());
-      lutCacheRef.current.set(file.name, parsed);
-      engineRef.current?.setLutData(file.name, parsed);
+      const rawText = await file.text();
+      const parsed = parseCubeText(rawText);
+      const safeReqName =
+        file.name
+          .trim()
+          .replace(/\.cube$/i, "")
+          .replace(/[^A-Za-z0-9._-]+/g, "_")
+          .replace(/^_+|_+$/g, "") || "custom_lut";
+      const res = await fetch("/api/luts", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ filename: `${safeReqName}.cube`, content: rawText }),
+      });
+      const resData = await res.json().catch(() => ({}));
+      if (!res.ok || !resData?.ok) {
+        throw new Error(resData?.error || `Failed to save LUT (${res.status})`);
+      }
+      const savedName: string = resData.filename || `${safeReqName}.cube`;
+      if (Array.isArray(resData.luts)) {
+        setAvailableLuts(resData.luts);
+      }
+      lutCacheRef.current.set(savedName, parsed);
+      engineRef.current?.setLutData(savedName, parsed);
       handleClipGradeChange(
-        { ...localClipGrade, lut: { ...localClipGrade.lut, path: file.name, enabled: true } },
+        {
+          grade: paramsRef.current.grade,
+          masks: paramsRef.current.masks,
+          lut: { ...paramsRef.current.lut, path: savedName, enabled: true },
+        },
         false
       );
-      showToast(`Loaded 3D LUT: ${file.name}`);
+      showToast(`Saved & loaded 3D LUT: ${savedName}`);
     } catch (e: any) {
       showToast(`LUT error: ${e?.message || String(e)}`);
     }
@@ -1254,7 +1289,7 @@ export const FinishColorWorkspace: React.FC<{ isActive: boolean }> = ({ isActive
               aiFullClip={aiFullClip}
               maskPickTarget={maskPickTarget}
               maskJob={maskJob}
-              canRunAiMask={activeClipInfo?.type === "video"}
+              canRunAiMask={activeClipInfo?.type === "video" && !clipConforming}
               onSelectMask={setSelectedMaskId}
               onSetAiFullClip={setAiFullClip}
               onChange={(nextMasks, d) => handleClipGradeChange({ ...localClipGrade, masks: nextMasks }, d)}

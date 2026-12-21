@@ -1,23 +1,25 @@
 import fs from "node:fs";
 import path from "node:path";
 import { spawn } from "node:child_process";
-import { randomUUID } from "node:crypto";
-import { createEmptyProject, ProjectDocumentSchema, type ProjectDocument } from "../shared/schema";
-import { ReferenceCardSchema, type ReferenceCard } from "../shared/refSchema";
-import type { CleanShot, DayClipIndex, IndexedAsset, YapCandidate } from "../shared/clipIndexSchema";
+import type { CleanShot, DayClipIndex, IndexedAsset } from "../shared/clipIndexSchema";
 import type { DayAudit, TokenLedger } from "../shared/dayAuditSchema";
+import type { ContentDomain } from "../shared/proposalId";
+import { ReferenceCardSchema, type ReferenceCard } from "../shared/refSchema";
+import type { ProjectDocument } from "../shared/schema";
 import { runEphemeralAgent } from "./agentRunner";
 import { readDailiesManifest, readDayAudit, readHandoffReport, readTokenLedger, writeDayAudit } from "./dayAuditStore";
 import { readClipIndex, startIndexJob } from "./indexOrchestrator";
-import { RAW_VIDEOS_ROOT, RAW_VOLUME_ROOT } from "./config";
-import { HRP_EDITS_ROOT, REFERENCES_ROOT } from "./projectStore";
-import { REPO_ROOT, runPythonJob } from "./pythonBridge";
-import { compileYapTrialReels } from "./compiler/yapMinerCompiler";
 import { jobManager } from "./jobManager";
+import { REFERENCES_ROOT } from "./projectStore";
+import {
+  overlayLinkedProjectOntoBoard,
+  syncTab1SlotToProject,
+  upsertReferenceProposalProject,
+  upsertStoryProposalProject,
+  upsertYapProposalProject,
+} from "./proposalSyncService";
+import { runPythonJob } from "./pythonBridge";
 import { buildRenderStages, renderProjectVideo } from "./remotionRenderer";
-
-const FPS = 30;
-const toF = (sec: number) => Math.max(0, Math.round(sec * FPS));
 
 export interface MatchedRefSlot {
   slotIndex: number; startSec: number; durationSec: number; transition: string;
@@ -28,6 +30,8 @@ export interface MatchedRefSlot {
   atomRole?: string; motionClass?: string; keyframePath?: string;
   roleLabel?: string; reason?: string;
   sourceInSec: number; sourceOutSec: number; score: number;
+  humanLocked?: boolean;
+  needsChange?: boolean;
 }
 export interface DiscoveredRefMatch {
   refId: string; title: string; refVideoPath: string; rotation: number;
@@ -38,6 +42,8 @@ export interface DiscoveredRefMatch {
   physicsCompatible?: boolean; aiReason?: string;
   letterboxAspect: number; hasIntroTextHold: boolean; defaultHookText: string;
   pacingSummary: string; sampleThumbs: Array<{ path: string; sec: number; mediaType?: "video_clip" | "still_photo" }>; slots: MatchedRefSlot[];
+  linkedProjectId?: string;
+  linkedRevision?: number;
 }
 export interface DiscoveredYap {
   yapId: string; assetId: string; filename: string; proxyPath: string;
@@ -45,6 +51,8 @@ export interface DiscoveredYap {
   cutDeadAirSec: number; hookLine: string; corePoint: string; windContaminated: boolean;
   liveAudioWatchability?: number; aiRank?: number; aiReason?: string;
   internalTrimRangesSec: Array<[number, number]>; previewWords: Array<{ word: string; removed: boolean }>;
+  linkedProjectId?: string;
+  linkedRevision?: number;
 }
 export interface StoryPitchVariation {
   variationId: string; label: string; hookHeadline: string; scriptText: string; estimatedSec: number;
@@ -56,6 +64,8 @@ export interface DiscoveredStoryPackage {
   liveSegments?: Array<{ assetId: string; filename: string; proxyPath: string; inSec: number; outSec: number; text: string }>;
   variations: StoryPitchVariation[];
   matchedBrollPreview: Array<{ selectId: string; assetId: string; filename: string; path: string; inSec: number; outSec: number }>;
+  linkedProjectId?: string;
+  linkedRevision?: number;
 }
 export interface AtomStatsSummary {
   lockedLiving: number;
@@ -333,7 +343,7 @@ function mineYaps(idx: DayClipIndex): DiscoveredYap[] {
   return out;
 }
 
-export function discoverDay(dir: string): DayDiscoveryBoard {
+export function discoverDay(dir: string, opts?: { skipProjectOverlay?: boolean }): DayDiscoveryBoard {
   const dayName = path.basename(dir);
   const rawClipCount = fs.existsSync(dir)
     ? fs.readdirSync(dir).filter((f) => /\.(mp4|mov|m4v)$/i.test(f) && !f.startsWith(".")).length : 0;
@@ -559,12 +569,16 @@ export function discoverDay(dir: string): DayDiscoveryBoard {
     });
   }
 
-  return {
+  const board: DayDiscoveryBoard = {
     dayFolder: dir, dayName, indexed: true, stageBCommitted: Boolean(idx.stageBCommitted || dayAudit),
     rawClipCount, stillCount, cleanSubShotCount, talkingClipCount, transcriptSummary, layer1Warnings,
     handoffReport, dayAudit, tokenLedger, dailiesManifest, atomStats,
     referenceMatches, minedYaps, storyPackages,
   };
+  if (!opts?.skipProjectOverlay) {
+    overlayLinkedProjectOntoBoard(dir, board, idx);
+  }
+  return board;
 }
 
 export async function generateAiVoScriptsForDay(dir: string): Promise<StoryPitchVariation[]> {
@@ -579,10 +593,7 @@ export async function generateAiVoScriptsForDay(dir: string): Promise<StoryPitch
   return parsed.variations;
 }
 
-function enqueueProxy(project: ProjectDocument, editDir: string, label: string) {
-  fs.mkdirSync(editDir, { recursive: true });
-  const projectJsonPath = path.join(editDir, "project.json");
-  fs.writeFileSync(projectJsonPath, JSON.stringify(project, null, 2));
+function enqueueProxyRender(project: ProjectDocument, projectJsonPath: string, label: string) {
   const { job } = jobManager.enqueueJob({
     projectId: project.projectId, jobType: "render-video", label, engine: "VideoToolbox GPU",
     stages: buildRenderStages("proxy"),
@@ -591,310 +602,81 @@ function enqueueProxy(project: ProjectDocument, editDir: string, label: string) 
   return { jobId: job.jobId, projectId: project.projectId };
 }
 
-function buildReferenceProposalDoc(params: {
-  board: DayDiscoveryBoard;
-  idx: DayClipIndex;
-  dayOutRoot: string;
-  dir: string;
-  refId?: string;
-  framingMode?: "auto_ref" | "cinema_5_4" | "cinema_4_3" | "full_9_16";
-  hookText?: string;
-}) {
-  const { board, idx, dayOutRoot, dir } = params;
-  const match = board.referenceMatches.find((r) => r.refId === params.refId);
-  if (!match?.slots.length) throw new Error("Reference match not found.");
-  // Hard Invariant #2: Block blind-JS reference remakes unless a multimodal AI cast exists in day_audit.json.
-  if (!match.aiCastReady) {
-    throw new Error(
-      `Reference "${match.title}" has no verified multimodal blueprint + AI cast yet. Blind-JS reference rendering is disabled — commit an AI cast via studio_commit_day_audit first.`
-    );
-  }
-  const projectId = `ref_${match.refId.slice(-8)}_${randomUUID().slice(0, 5)}`;
-  const editDir = path.join(dayOutRoot, projectId);
-  const rawOricoDay = path.join(RAW_VIDEOS_ROOT, path.basename(dir));
-  const doc = createEmptyProject({ projectId, title: `${board.dayName} × ${match.title}`, dayFolder: dir, rawDayFolder: rawOricoDay, editDir, fps: FPS });
-  doc.subtitleStyle.yPercent = 68;
-  doc.references.pinnedRefIds = [match.refId];
-  const lb = params.framingMode === "full_9_16" ? 0 : params.framingMode === "cinema_4_3" ? 1.333 : params.framingMode === "cinema_5_4" ? 1.22 : (match.letterboxAspect || 0);
-  (doc.meta as any).letterboxAspect = lb;
-  // Hard Invariant #1: Proxy rough cuts are strictly ungraded Rec.709.
-  (doc.meta as any).gradeMode = "none";
-  const v1 = doc.tracks.find((t) => t.id === "V1_MAIN")!;
-  let curF = 0;
-  match.slots.forEach((s, i) => {
-    const durF = Math.max(2, toF(s.durationSec));
-    const crossIdx = s.sourceDayFolder && s.sourceDayFolder !== dir ? readClipIndex(s.sourceDayFolder) : idx;
-    const idxAsset = crossIdx?.assets[s.assetId] ?? idx.assets[s.assetId];
-    const still = s.mediaType === "still_photo" || (idxAsset ? isStillAsset(idxAsset) : IMAGE_RE.test(s.proxyPath));
-    // Namespace assetId if pulled from another day so identical IMG_XXXX names never collide
-    const docAssetId = s.sourceDayFolder && s.sourceDayFolder !== dir
-      ? `${path.basename(s.sourceDayFolder).replace(/[^a-z0-9]+/gi, "_")}__${s.assetId}`
-      : s.assetId;
-    if (!doc.assets[docAssetId]) {
-      doc.assets[docAssetId] = still
-        ? { id: docAssetId, filename: s.filename, kind: "photo", proxyPath: s.proxyPath, masterPath: s.proxyPath, durationFrames: 1, width: 1080, height: 1920 }
-        : { id: docAssetId, filename: s.filename, kind: "video", proxyPath: s.proxyPath, durationFrames: toF(idxAsset?.durationSec ?? s.clipDurationSec ?? s.sourceOutSec + 2), sourceFps: FPS, width: 540, height: 960 };
-    }
-    const shotMeta: any = idxAsset?.cleanShots.find((cs) => cs.selectId === s.selectId) ?? {};
-    const itemObj: any = still
-      ? {
-          id: `slot_${i + 1}`, trackId: "V1_MAIN", type: "photo", assetId: docAssetId,
-          startFrame: curF, durationInFrames: durF,
-          transform: { scale: 1.0, xPct: 0, yPct: 0, focalX: shotMeta.focalX ?? 0.5, focalY: shotMeta.focalY ?? 0.45 },
-          ...(durF / FPS > 2.6 ? { kenBurns: { startScale: 1.0, endScale: 1.05, startXPct: 0, startYPct: 0, endXPct: 0, endYPct: 0 } } : {}),
-        }
-      : {
-          id: `slot_${i + 1}`, trackId: "V1_MAIN", type: "video", assetId: docAssetId,
-          startFrame: curF, durationInFrames: durF, trimBeforeFrames: toF(s.sourceInSec), playbackRate: 1,
-          transform: { scale: 1.0, xPct: 0, yPct: 0, focalX: shotMeta.focalX ?? 0.5, focalY: shotMeta.focalY ?? 0.45 },
-        };
-    const rawHookStr = (params.hookText && params.hookText.trim())
-      ? params.hookText.trim()
-      : (match.hasIntroTextHold ? match.defaultHookText : "");
-    const hkWords = rawHookStr.split("|").map((w) => w.trim()).filter(Boolean);
-    if (i === 0 && match.hasIntroTextHold && hkWords.length >= 2) {
-      itemObj.poeticHook = { words: hkWords };
-      const v3 = doc.tracks.find((t) => t.id === "V3_TITLES");
-      if (v3 && v3.items.length === 0) {
-        v3.items.push({
-          id: "v3_intro_hook",
-          trackId: "V3_TITLES",
-          type: "depth_title",
-          targetVideoClipId: itemObj.id,
-          startFrame: Math.min(8, Math.floor(durF * 0.1)),
-          durationInFrames: Math.max(24, durF - Math.min(12, Math.floor(durF * 0.12))),
-          maskMode: "none",
-          depthCutoff: 0.5,
-          depthFeather: 0.04,
-          headline: hkWords.join(" "),
-          animation: "fade_track_wide",
-          typography: {
-            fontFamily: "Georgia",
-            headlineSizePx: 54,
-            yPercent: 45,
-            colorHex: "#F8F6F0",
-            opacity: 0.96,
-          },
-          label: `Title: ${hkWords.join(" ")}`,
-        });
-      }
-    }
-    v1.items.push(itemObj);
-    curF += durF;
-  });
-  if (fs.existsSync(match.refVideoPath) && curF > 0) {
-    doc.assets.ref_audio = { id: "ref_audio", filename: path.basename(match.refVideoPath), kind: "music", proxyPath: match.refVideoPath, durationFrames: curF, sourceFps: FPS, width: 0, height: 0 };
-    doc.tracks.find((t) => t.id === "A3_MUSIC")!.items.push({ id: "a3_ref", type: "audio", trackId: "A3_MUSIC", assetId: "ref_audio", startFrame: 0, durationInFrames: curF, trimBeforeFrames: 0, gainDb: -1.5, fadeInFrames: 0, fadeOutFrames: 12, dspProfile: "music_rhodes_bed" });
-  }
-  const parsed = ProjectDocumentSchema.parse(doc);
-  return { parsed, editDir, match };
-}
-
 export async function renderDiscoveredProposal(body: {
-  dir: string; kind: "reference" | "yap" | "live_story" | "vo_scratch" | "vo_recorded";
-  refId?: string; yapId?: string; scriptText?: string; title?: string; voPaths?: string[]; framingMode?: "auto_ref" | "cinema_5_4" | "cinema_4_3" | "full_9_16"; gradeMode?: "ref_moody" | "alpine_crisp" | "none"; hookText?: string;
+  dir: string; kind: "reference" | "yap" | "live_story" | "vo_scratch" | "vo_recorded" | "emergent_story";
+  refId?: string; yapId?: string; storyId?: string; scriptText?: string; title?: string; voPaths?: string[];
+  framingMode?: "auto_ref" | "cinema_5_4" | "cinema_4_3" | "full_9_16";
+  gradeMode?: "ref_moody" | "alpine_crisp" | "none"; hookText?: string; domain?: ContentDomain;
 }) {
-  const board = discoverDay(body.dir);
+  const board = discoverDay(body.dir, { skipProjectOverlay: true });
   if (!board.indexed) throw new Error("Index this folder first.");
   const idx = readClipIndex(body.dir)!;
-  const slug = path.basename(body.dir).toLowerCase().replace(/[^a-z0-9]+/g, "-");
-  const dayOutRoot = path.join(HRP_EDITS_ROOT, slug.startsWith("day-") ? slug : `day-${slug}`);
 
   if (body.kind === "reference") {
-    const { parsed, editDir, match } = buildReferenceProposalDoc({
-      board, idx, dayOutRoot, dir: body.dir, refId: body.refId, framingMode: body.framingMode, hookText: body.hookText,
+    const up = await upsertReferenceProposalProject({
+      dir: body.dir, board, idx, refId: body.refId, framingMode: body.framingMode, hookText: body.hookText, domain: body.domain,
     });
-    return { jobs: [{ ...enqueueProxy(parsed, editDir, `Ref · ${match.title}`), title: parsed.meta.title, bucket: "ref_template", refVideoPath: match.refVideoPath, rotation: match.rotation }] };
+    return {
+      jobs: [{ ...enqueueProxyRender(up.project, up.projectJsonPath, `Ref · ${up.match.title}`), title: up.project.meta.title, bucket: "ref_template", refVideoPath: up.match.refVideoPath, rotation: up.match.rotation }],
+    };
   }
-
   if (body.kind === "yap") {
-    const yap = board.minedYaps.find((y) => y.yapId === body.yapId);
-    if (!yap) throw new Error("Yap not found.");
-    const cloned: DayClipIndex = JSON.parse(JSON.stringify(idx));
-    cloned.assets[yap.assetId].yapCandidates = [{ yapId: yap.yapId, assetId: yap.assetId, inSec: yap.inSec, outSec: yap.outSec, hookLine: yap.hookLine, corePoint: yap.corePoint, internalTrimRangesSec: yap.internalTrimRangesSec, windContaminated: yap.windContaminated } as YapCandidate];
-    const comp = compileYapTrialReels(body.dir, dayOutRoot, cloned, FPS).find((c) => c.yapId === yap.yapId);
-    if (!comp) throw new Error("Could not compile yap.");
-    const projectId = `yap_${yap.yapId}_${randomUUID().slice(0, 5)}`;
-    const editDir = path.join(dayOutRoot, projectId);
-    comp.project.projectId = projectId;
-    comp.project.meta.editDir = editDir;
-    comp.project.subtitleStyle.yPercent = 68;
-    const parsed = ProjectDocumentSchema.parse(comp.project);
-    return { jobs: [{ ...enqueueProxy(parsed, editDir, `Yap · ${yap.hookLine.slice(0, 36)}`), title: yap.hookLine.slice(0, 60), bucket: "yap" }] };
+    const up = await upsertYapProposalProject({ dir: body.dir, yapId: body.yapId, board, idx, domain: body.domain });
+    return {
+      jobs: [{ ...enqueueProxyRender(up.project, up.projectJsonPath, `Yap · ${up.hookLine.slice(0, 36)}`), title: up.hookLine.slice(0, 60), bucket: "yap" }],
+    };
   }
-
-  const broll = Object.values(idx.assets)
-    .filter((a) => !isStillAsset(a) && fs.existsSync(a.proxyPath) && !a.proxyPath.startsWith(RAW_VOLUME_ROOT))
-    .flatMap((a) =>
-      a.cleanShots
-        .filter((s) => isScenicEligible(a, s) && Math.min(s.cleanOutSec, a.durationSec) - s.cleanInSec >= 1.5)
-        .map((s) => ({ a, s }))
-    );
-
   if (body.kind === "live_story") {
-    const pkg = board.storyPackages.find((p) => p.kind === "live_trail_cut");
-    if (!pkg?.liveSegments?.length) throw new Error("No live segments.");
-    const projectId = `live_${randomUUID().slice(0, 6)}`;
-    const editDir = path.join(dayOutRoot, projectId);
-    const doc = createEmptyProject({ projectId, title: `${board.dayName} · Live Trail Story`, dayFolder: body.dir, rawDayFolder: path.join(RAW_VIDEOS_ROOT, path.basename(body.dir)), editDir, fps: FPS });
-    doc.subtitleStyle.yPercent = 68;
-    const v1 = doc.tracks.find((t) => t.id === "V1_MAIN")!;
-    const a1 = doc.tracks.find((t) => t.id === "A1_LIVE")!;
-    let curF = 0, bIdx = 0;
-    pkg.liveSegments.forEach((seg, si) => {
-      const segF = Math.max(45, toF(seg.outSec - seg.inSec));
-      if (!doc.assets[seg.assetId]) doc.assets[seg.assetId] = { id: seg.assetId, filename: seg.filename, kind: "video", proxyPath: seg.proxyPath, durationFrames: toF(idx.assets[seg.assetId]?.durationSec ?? seg.outSec + 2), sourceFps: FPS, width: 540, height: 960 };
-      a1.items.push({ id: `a1_${si}`, type: "audio", trackId: "A1_LIVE", assetId: seg.assetId, startFrame: curF, durationInFrames: segF, trimBeforeFrames: toF(seg.inSec), gainDb: 0, fadeInFrames: 5, fadeOutFrames: 8, dspProfile: "voiceover_clean" });
-      const camF = si === 0 && broll.length ? Math.min(75, segF) : 0;
-      if (camF > 0) v1.items.push({ id: `v1_cam_${si}`, trackId: "V1_MAIN", type: "video", assetId: seg.assetId, startFrame: curF, durationInFrames: camF, trimBeforeFrames: toF(seg.inSec), playbackRate: 1, transform: { scale: 1, xPct: 0, yPct: 0 } });
-      let remF = segF - camF + (si < pkg.liveSegments!.length - 1 ? 45 : 0);
-      let vCur = curF + camF;
-      while (remF > 0 && broll.length) {
-        const p = broll[bIdx++ % broll.length];
-        if (!doc.assets[p.a.assetId]) doc.assets[p.a.assetId] = { id: p.a.assetId, filename: p.a.filename, kind: "video", proxyPath: p.a.proxyPath, durationFrames: toF(p.a.durationSec), sourceFps: FPS, width: 540, height: 960 };
-        const takeF = Math.min(remF, Math.min(96, Math.max(42, toF(Math.min(p.s.cleanOutSec, p.a.durationSec) - p.s.cleanInSec))));
-        v1.items.push({ id: `v1_b_${si}_${bIdx}`, trackId: "V1_MAIN", type: "video", assetId: p.a.assetId, startFrame: vCur, durationInFrames: takeF, trimBeforeFrames: toF(p.s.cleanInSec), playbackRate: 1, transform: { scale: 1, xPct: 0, yPct: 0 } });
-        vCur += takeF; remF -= takeF;
-      }
-      curF = vCur;
-    });
-    const parsed = ProjectDocumentSchema.parse(doc);
-    return { jobs: [{ ...enqueueProxy(parsed, editDir, parsed.meta.title), title: parsed.meta.title, bucket: "narrative" }] };
+    const up = await upsertStoryProposalProject({ dir: body.dir, board, idx, kind: "live_story", isScenicEligibleFn: isScenicEligible, domain: body.domain });
+    return {
+      jobs: [{ ...enqueueProxyRender(up.project, up.projectJsonPath, up.project.meta.title), title: up.project.meta.title, bucket: "narrative" }],
+    };
   }
 
-  if (!broll.length) throw new Error("No B-roll shots available.");
   const voList = body.voPaths?.length ? body.voPaths : [null];
-  const jobs: any[] = [];
+  const jobs: Array<{ jobId: string; projectId: string; title: string; bucket: string }> = [];
   for (let vi = 0; vi < voList.length; vi++) {
     const rawVo = voList[vi];
-    const projectId = `${rawVo ? "vo_var" : "vo_scratch"}_${vi + 1}_${randomUUID().slice(0, 5)}`;
-    const editDir = path.join(dayOutRoot, projectId);
-    let polished: string | null = null;
-    let totF = toF(Math.max(20, Math.min(90, Math.round(((body.scriptText || "").split(/\s+/).length || 80) / 2.5))));
-    if (rawVo) {
-      polished = path.join(REPO_ROOT, "data", "cache", "voice-takes", `${projectId}.wav`);
-      fs.mkdirSync(path.dirname(polished), { recursive: true });
-      await runPythonJob({ script: "vo_polisher.py", subcommand: "polish", args: { inputPath: rawVo, outputPath: polished }, jobType: "vo-polish" });
-      const info = await runPythonJob<{ durationSec: number }>({ script: "vo_polisher.py", subcommand: "audit-only", args: { inputPath: polished }, jobType: "vo-audit" });
-      totF = Math.max(90, toF(info.durationSec + 1.6));
-    }
-    const title = rawVo ? `${board.dayName} · VO #${vi + 1} (${path.basename(rawVo)})` : `${board.dayName} · Visual Scratch Cut`;
-    const doc = createEmptyProject({ projectId, title, dayFolder: body.dir, rawDayFolder: path.join(RAW_VIDEOS_ROOT, path.basename(body.dir)), editDir, fps: FPS });
-    doc.subtitleStyle.yPercent = 68;
-    const v1 = doc.tracks.find((t) => t.id === "V1_MAIN")!;
-    let curF = 0, step = vi * 3, prev = "";
-    while (curF < totF) {
-      let p = broll[step++ % broll.length];
-      if (p.a.assetId === prev && broll.length > 1) p = broll[step++ % broll.length];
-      prev = p.a.assetId;
-      if (!doc.assets[p.a.assetId]) doc.assets[p.a.assetId] = { id: p.a.assetId, filename: p.a.filename, kind: "video", proxyPath: p.a.proxyPath, durationFrames: toF(p.a.durationSec), sourceFps: FPS, width: 540, height: 960 };
-      const availF = Math.max(15, toF(Math.min(p.s.cleanOutSec, p.a.durationSec) - p.s.cleanInSec));
-      const durF = Math.min(totF - curF, Math.min(availF, step % 3 === 0 ? 96 : 66));
-      v1.items.push({ id: `v1_${curF}`, trackId: "V1_MAIN", type: "video", assetId: p.a.assetId, startFrame: curF, durationInFrames: durF, trimBeforeFrames: toF(p.s.cleanInSec), playbackRate: 1, transform: { scale: 1, xPct: 0, yPct: 0 } });
-      curF += durF;
-    }
-    if (polished && fs.existsSync(polished)) {
-      doc.assets.vo_m = { id: "vo_m", kind: "vo", filename: path.basename(polished), proxyPath: polished, durationFrames: totF, width: 0, height: 0 };
-      doc.tracks.find((t) => t.id === "A2_VO")!.items.push({ id: "a2_m", type: "audio", trackId: "A2_VO", assetId: "vo_m", startFrame: 12, durationInFrames: Math.max(30, totF - 20), trimBeforeFrames: 0, gainDb: 0, fadeInFrames: 4, fadeOutFrames: 10, dspProfile: "voiceover_clean" });
-    }
-    const parsed = ProjectDocumentSchema.parse(doc);
-    jobs.push({ ...enqueueProxy(parsed, editDir, title), title, bucket: vi === 0 ? "narrative" : "vo_variant" });
+    const up = await upsertStoryProposalProject({
+      dir: body.dir, board, idx, kind: rawVo ? "vo_recorded" : body.kind, storyId: body.storyId, title: body.title,
+      scriptText: body.scriptText, rawVoPath: rawVo, takeIndex: rawVo || voList.length > 1 ? vi : undefined,
+      isScenicEligibleFn: isScenicEligible, domain: body.domain,
+    });
+    if (up.project.tracks.find((t) => t.id === "V1_MAIN")!.items.length === 0) throw new Error("No B-roll shots available.");
+    jobs.push({ ...enqueueProxyRender(up.project, up.projectJsonPath, up.title), title: up.title, bucket: vi === 0 ? "narrative" : "vo_variant" });
   }
   return { jobs };
 }
 
 export async function exportDiscoveredProposalToFcpxml(body: {
-  dir: string;
-  kind: "reference" | "yap";
-  refId?: string;
-  yapId?: string;
-  framingMode?: "auto_ref" | "cinema_5_4" | "cinema_4_3" | "full_9_16";
-  hookText?: string;
-  openInFcp?: boolean;
+  dir: string; kind: "reference" | "yap"; refId?: string; yapId?: string;
+  framingMode?: "auto_ref" | "cinema_5_4" | "cinema_4_3" | "full_9_16"; hookText?: string; openInFcp?: boolean; domain?: ContentDomain;
 }) {
-  const board = discoverDay(body.dir);
+  const board = discoverDay(body.dir, { skipProjectOverlay: true });
   if (!board.indexed) throw new Error("Index this folder first.");
   const idx = readClipIndex(body.dir)!;
-  const slug = path.basename(body.dir).toLowerCase().replace(/[^a-z0-9]+/g, "-");
-  const dayOutRoot = path.join(HRP_EDITS_ROOT, slug.startsWith("day-") ? slug : `day-${slug}`);
+  const up = body.kind === "reference"
+    ? await upsertReferenceProposalProject({ dir: body.dir, board, idx, refId: body.refId, framingMode: body.framingMode, hookText: body.hookText, domain: body.domain })
+    : await upsertYapProposalProject({ dir: body.dir, yapId: body.yapId, board, idx, domain: body.domain });
 
-  let parsed: ProjectDocument;
-  let editDir: string;
-  let basename: string;
-
-  if (body.kind === "reference") {
-    const built = buildReferenceProposalDoc({
-      board, idx, dayOutRoot, dir: body.dir, refId: body.refId, framingMode: body.framingMode, hookText: body.hookText,
-    });
-    parsed = built.parsed;
-    editDir = built.editDir;
-    const refSlug = built.match.refId.replace(/[^a-z0-9]+/gi, "_").toLowerCase();
-    basename = `${slug}_${refSlug}`;
-  } else {
-    const yap = board.minedYaps.find((y) => y.yapId === body.yapId);
-    if (!yap) throw new Error("Yap not found.");
-    const cloned: DayClipIndex = JSON.parse(JSON.stringify(idx));
-    cloned.assets[yap.assetId].yapCandidates = [{
-      yapId: yap.yapId, assetId: yap.assetId, inSec: yap.inSec, outSec: yap.outSec,
-      hookLine: yap.hookLine, corePoint: yap.corePoint, internalTrimRangesSec: yap.internalTrimRangesSec,
-      windContaminated: yap.windContaminated,
-    } as YapCandidate];
-    const comp = compileYapTrialReels(body.dir, dayOutRoot, cloned, FPS).find((c) => c.yapId === yap.yapId);
-    if (!comp) throw new Error("Could not compile yap.");
-    const projectId = `yap_${yap.yapId}_${randomUUID().slice(0, 5)}`;
-    editDir = path.join(dayOutRoot, projectId);
-    comp.project.projectId = projectId;
-    comp.project.meta.editDir = editDir;
-    comp.project.subtitleStyle.yPercent = 68;
-    parsed = ProjectDocumentSchema.parse(comp.project);
-    basename = `${slug}_yap_${yap.yapId.replace(/[^a-z0-9]+/gi, "_").toLowerCase()}`;
-  }
-
-  fs.mkdirSync(editDir, { recursive: true });
-  const projectJsonPath = path.join(editDir, "project.json");
-  fs.writeFileSync(projectJsonPath, JSON.stringify(parsed, null, 2));
-
+  const basename = up.project.projectId.replace(/[^a-z0-9_-]+/gi, "_");
   const fcpRes = await runPythonJob<{
-    fcpxmlPath: string;
-    fcpxmlVersion: string;
-    originalsLinked: number;
-    proxiesLinked: number;
-    v1AudioMuted?: boolean;
-    extractedAudioFiles?: number;
-    poeticHookTitles?: number;
-    subtitleTitles?: number;
+    fcpxmlPath: string; fcpxmlVersion: string; originalsLinked: number; proxiesLinked: number;
+    v1AudioMuted?: boolean; extractedAudioFiles?: number; poeticHookTitles?: number; subtitleTitles?: number;
   }>({
-    script: "otio_export.py",
-    subcommand: "export",
-    args: {
-      projectPath: projectJsonPath,
-      outputDir: dayOutRoot,
-      basename,
-      onlyFcpxml: true,
-      preferOriginals: true,
-    },
-    jobType: "export-fcpxml",
-    projectId: parsed.projectId,
+    script: "otio_export.py", subcommand: "export",
+    args: { projectPath: up.projectJsonPath, outputDir: up.groupOutRoot, basename, onlyFcpxml: true, preferOriginals: true },
+    jobType: "export-fcpxml", projectId: up.project.projectId,
   });
 
   let openedInFcp = false;
   if (body.openInFcp !== false && fcpRes.fcpxmlPath && fs.existsSync(fcpRes.fcpxmlPath)) {
     const fcpInstalled = fs.existsSync("/Applications/Final Cut Pro.app");
-    const openArgs = fcpInstalled
-      ? ["-a", "Final Cut Pro", fcpRes.fcpxmlPath]
-      : ["-R", fcpRes.fcpxmlPath];
-    const child = spawn("open", openArgs, { detached: true, stdio: "ignore" });
+    const child = spawn("open", fcpInstalled ? ["-a", "Final Cut Pro", fcpRes.fcpxmlPath] : ["-R", fcpRes.fcpxmlPath], { detached: true, stdio: "ignore" });
     child.unref();
     openedInFcp = fcpInstalled;
   }
-
-  return {
-    projectId: parsed.projectId,
-    projectJsonPath,
-    title: parsed.meta.title,
-    openedInFcp,
-    ...fcpRes,
-  };
+  return { projectId: up.project.projectId, projectJsonPath: up.projectJsonPath, title: up.project.meta.title, openedInFcp, ...fcpRes };
 }
 
 export interface SlotCandidateItem {
@@ -1087,7 +869,7 @@ export function listSlotCandidates(params: {
   };
 }
 
-export function updateDiscoveredSlot(body: {
+export async function updateDiscoveredSlot(body: {
   dir: string;
   refId: string;
   slotIndex: number;
@@ -1137,7 +919,15 @@ export function updateDiscoveredSlot(body: {
 
   const nextRecs = [...prev.refRecommendations];
   nextRecs[recIdx] = { ...rec, slotOverrides: slots };
-  writeDayAudit(body.dir, { ...prev, refRecommendations: nextRecs });
+  writeDayAudit(body.dir, { ...prev, refRecommendations: nextRecs }, { recordLedger: false });
+  await syncTab1SlotToProject({
+    dir: body.dir,
+    refId: body.refId,
+    slotIndex: body.slotIndex,
+    updatedSlot: slots[sIdx],
+    asset,
+    isStill: still,
+  });
   return { board: discoverDay(body.dir), updatedSlot: slots[sIdx] };
 }
 
@@ -1160,96 +950,31 @@ export function updateEmergentStoryFeedback(body: {
         }
       : st
   );
-  writeDayAudit(body.dir, { ...prev, emergentStories: nextStories });
+  writeDayAudit(body.dir, { ...prev, emergentStories: nextStories }, { recordLedger: false });
   return { board: discoverDay(body.dir) };
 }
 
 export async function openDiscoveredProposalInEditor(body: {
-  dir: string;
-  kind: "reference" | "yap" | "vo_scratch";
-  refId?: string;
-  yapId?: string;
-  scriptText?: string;
-  title?: string;
+  dir: string; kind: "reference" | "yap" | "vo_scratch" | "live_story" | "emergent_story" | "vo_recorded";
+  refId?: string; yapId?: string; storyId?: string; scriptText?: string; title?: string;
   framingMode?: "auto_ref" | "cinema_5_4" | "cinema_4_3" | "full_9_16";
-  hookText?: string;
-  flaggedSlotIndices?: number[];
+  hookText?: string; flaggedSlotIndices?: number[]; domain?: ContentDomain;
 }) {
-  const board = discoverDay(body.dir);
+  const board = discoverDay(body.dir, { skipProjectOverlay: true });
   if (!board.indexed) throw new Error("Index this folder first.");
   const idx = readClipIndex(body.dir)!;
-  const slug = path.basename(body.dir).toLowerCase().replace(/[^a-z0-9]+/g, "-");
-  const dayOutRoot = path.join(HRP_EDITS_ROOT, slug.startsWith("day-") ? slug : `day-${slug}`);
-
-  let parsed: ProjectDocument;
-  let editDir: string;
-
-  if (body.kind === "reference") {
-    const built = buildReferenceProposalDoc({
-      board, idx, dayOutRoot, dir: body.dir, refId: body.refId, framingMode: body.framingMode, hookText: body.hookText,
-    });
-    parsed = built.parsed;
-    editDir = built.editDir;
-    if (Array.isArray(body.flaggedSlotIndices) && body.flaggedSlotIndices.length > 0) {
-      const flaggedIds = new Set(body.flaggedSlotIndices.map((i) => `slot_${i + 1}`));
-      const v1 = parsed.tracks.find((t) => t.id === "V1_MAIN");
-      if (v1) {
-        for (const it of v1.items) {
-          if (flaggedIds.has(it.id)) {
-            it.needsChange = true;
-          }
-        }
-      }
-    }
-  } else if (body.kind === "yap") {
-    const yap = board.minedYaps.find((y) => y.yapId === body.yapId);
-    if (!yap) throw new Error("Yap not found.");
-    const cloned: DayClipIndex = JSON.parse(JSON.stringify(idx));
-    cloned.assets[yap.assetId].yapCandidates = [{
-      yapId: yap.yapId, assetId: yap.assetId, inSec: yap.inSec, outSec: yap.outSec,
-      hookLine: yap.hookLine, corePoint: yap.corePoint, internalTrimRangesSec: yap.internalTrimRangesSec,
-      windContaminated: yap.windContaminated,
-    } as YapCandidate];
-    const comp = compileYapTrialReels(body.dir, dayOutRoot, cloned, FPS).find((c) => c.yapId === yap.yapId);
-    if (!comp) throw new Error("Could not compile yap.");
-    const projectId = `yap_${yap.yapId}_${randomUUID().slice(0, 5)}`;
-    editDir = path.join(dayOutRoot, projectId);
-    comp.project.projectId = projectId;
-    comp.project.meta.editDir = editDir;
-    comp.project.subtitleStyle.yPercent = 68;
-    parsed = ProjectDocumentSchema.parse(comp.project);
-  } else {
-    const broll = Object.values(idx.assets)
-      .filter((a) => !isStillAsset(a) && fs.existsSync(a.proxyPath) && !a.proxyPath.startsWith(RAW_VOLUME_ROOT))
-      .flatMap((a) =>
-        a.cleanShots
-          .filter((s) => isScenicEligible(a, s) && Math.min(s.cleanOutSec, a.durationSec) - s.cleanInSec >= 1.5)
-          .map((s) => ({ a, s }))
-      );
-    const projectId = `story_${randomUUID().slice(0, 6)}`;
-    editDir = path.join(dayOutRoot, projectId);
-    const totF = toF(Math.max(30, Math.min(120, Math.round(((body.scriptText || "").split(/\s+/).length || 140) / 2.4))));
-    const doc = createEmptyProject({ projectId, title: body.title || `${board.dayName} · Day Recap`, dayFolder: body.dir, rawDayFolder: path.join(RAW_VIDEOS_ROOT, path.basename(body.dir)), editDir, fps: FPS });
-    doc.subtitleStyle.yPercent = 68;
-    const v1 = doc.tracks.find((t) => t.id === "V1_MAIN")!;
-    let curF = 0, step = 0;
-    while (curF < totF && broll.length) {
-      const p = broll[step++ % broll.length];
-      if (!doc.assets[p.a.assetId]) {
-        doc.assets[p.a.assetId] = { id: p.a.assetId, filename: p.a.filename, kind: "video", proxyPath: p.a.proxyPath, durationFrames: toF(p.a.durationSec), sourceFps: FPS, width: 540, height: 960 };
-      }
-      const availF = Math.max(15, toF(Math.min(p.s.cleanOutSec, p.a.durationSec) - p.s.cleanInSec));
-      const durF = Math.min(totF - curF, Math.min(availF, step % 3 === 0 ? 96 : 66));
-      v1.items.push({ id: `v1_${curF}`, trackId: "V1_MAIN", type: "video", assetId: p.a.assetId, startFrame: curF, durationInFrames: durF, trimBeforeFrames: toF(p.s.cleanInSec), playbackRate: 1, transform: { scale: 1, xPct: 0, yPct: 0 } });
-      curF += durF;
-    }
-    parsed = ProjectDocumentSchema.parse(doc);
-  }
-
-  fs.mkdirSync(editDir, { recursive: true });
-  const projectJsonPath = path.join(editDir, "project.json");
-  fs.writeFileSync(projectJsonPath, JSON.stringify(parsed, null, 2));
-  return { projectId: parsed.projectId, projectJsonPath, project: parsed };
+  const up = body.kind === "reference"
+    ? await upsertReferenceProposalProject({
+        dir: body.dir, board, idx, refId: body.refId, framingMode: body.framingMode,
+        hookText: body.hookText, flaggedSlotIndices: body.flaggedSlotIndices, domain: body.domain,
+      })
+    : body.kind === "yap"
+      ? await upsertYapProposalProject({ dir: body.dir, yapId: body.yapId, board, idx, domain: body.domain })
+      : await upsertStoryProposalProject({
+          dir: body.dir, board, idx, kind: body.kind, storyId: body.storyId,
+          title: body.title, scriptText: body.scriptText, isScenicEligibleFn: isScenicEligible, domain: body.domain,
+        });
+  return { projectId: up.project.projectId, projectJsonPath: up.projectJsonPath, project: up.project };
 }
 
 export function listDayProxies(dayDir: string): SlotCandidateItem[] {

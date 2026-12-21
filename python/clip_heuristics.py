@@ -298,5 +298,7 @@ def merge_and_cap_clean_shots(clean_shots: List[Dict[str, Any]], max_scenic: int
     speech = _sample_cap([s for s in merged if s.get("atomRole") == "selfie_speech_bite"], 2)
     human = _sample_cap([s for s in merged if s.get("atomRole") == "silent_human_reaction"], 1 if speech else 2)
     scenic_cap = 1 if speech else (min(max_scenic, 2) if human else max_scenic)
-    scenic = _sample_cap([s for s in merged if s.get("atomRole") not in ("selfie_speech_bite", "silent_human_reaction")], scenic_cap)
+    raw_scenic = [s for s in merged if s.get("atomRole") not in ("selfie_speech_bite", "silent_human_reaction")]
+    non_filler_scenic = [s for s in raw_scenic if s.get("visualTier") != "SKIP_FILLER"]
+    scenic = _sample_cap(non_filler_scenic if non_filler_scenic else raw_scenic, scenic_cap)
     return sorted(speech + human + scenic, key=lambda s: float(s.get("cleanInSec") or 0.0))

@@ -102,13 +102,21 @@ export function appendTokenLedgerEntry(
   return ledger;
 }
 
-export function writeDayAudit(dir: string, rawAudit: unknown): { audit: DayAudit; ledger: TokenLedger } {
+export function writeDayAudit(
+  dir: string,
+  rawAudit: unknown,
+  opts?: { recordLedger?: boolean }
+): { audit: DayAudit; ledger: TokenLedger } {
   const parsed = DayAuditSchema.parse({
     ...(rawAudit as Record<string, unknown>),
     dayFolder: dir,
     auditedAt: (rawAudit as Record<string, unknown>)?.auditedAt || new Date().toISOString(),
   });
   atomicWriteJson(dayAuditPathFor(dir), parsed);
+
+  if (opts?.recordLedger === false) {
+    return { audit: parsed, ledger: readTokenLedger(dir) };
+  }
 
   const ledger = appendTokenLedgerEntry(dir, {
     phase: "ai_day_audit",

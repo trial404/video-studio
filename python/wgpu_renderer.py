@@ -233,7 +233,12 @@ class WgpuEffectsEngine:
         self.buf_cov_readback.unmap()
         return arr
 
-    def upload_params(self, params: Dict[str, Any], frame_idx: int = 0) -> Tuple[int, bool]:
+    def upload_params(
+        self,
+        params: Dict[str, Any],
+        frame_idx: int = 0,
+        cur_time_sec: Optional[float] = None,
+    ) -> Tuple[int, bool]:
         cfg = deep_merge(default_params(), params)
         g = cfg["grade"]
 
@@ -263,8 +268,16 @@ class WgpuEffectsEngine:
 
         has_any_mask_cov = False
         for i, layer in enumerate(active_layers):
+            eff_layer = layer
+            if cur_time_sec is not None and str(layer.get("type") or "") == "ai_matte":
+                m_start = float(layer.get("matteStartSec") or 0.0)
+                m_dur = float(layer.get("matteDurationSec") or 0.0)
+                if (m_start > 0.0 and cur_time_sec + 1e-3 < m_start) or (
+                    m_dur > 0.0 and m_start > 0.0 and cur_time_sec > m_start + m_dur + 0.05
+                ):
+                    eff_layer = {**layer, "opacity": 0.0}
             lg_bytes, lr_bytes, m_bytes, protect_mtf = pack_mask_layer_payload(
-                self.width, self.height, self._matte_w, self._matte_h, layer, i
+                self.width, self.height, self._matte_w, self._matte_h, eff_layer, i
             )
             if protect_mtf:
                 has_any_mask_cov = True
@@ -291,8 +304,14 @@ class WgpuEffectsEngine:
         self.queue.write_buffer(self.u_opt, 0, opt_bytes)
         return len(active_layers), opt_active
 
-    def process_frame_bytes(self, rgba_bytes: bytes, params: Dict[str, Any], frame_idx: int = 0) -> bytes:
-        num_masks, opt_active = self.upload_params(params, frame_idx=frame_idx)
+    def process_frame_bytes(
+        self,
+        rgba_bytes: bytes,
+        params: Dict[str, Any],
+        frame_idx: int = 0,
+        cur_time_sec: Optional[float] = None,
+    ) -> bytes:
+        num_masks, opt_active = self.upload_params(params, frame_idx=frame_idx, cur_time_sec=cur_time_sec)
         self.queue.write_buffer(self.buf_u8_in, 0, rgba_bytes)
 
         enc = self.device.create_command_encoder()
@@ -393,15 +412,28 @@ def apply_wgpu_grade_to_image(im: Image.Image, wgpu_grade: Dict[str, Any]) -> Im
     return Image.frombytes("RGBA", (w, h), out_bytes).convert("RGB")
 
 
-def _resolve_matte_path(params: Dict[str, Any]) -> str:
+def _resolve_matte_info(params: Dict[str, Any]) -> Tuple[str, float, float]:
     raw_masks = params.get("masks")
     if isinstance(raw_masks, list) and len(raw_masks) > 0:
         for ml in raw_masks:
             if isinstance(ml, dict) and ml.get("enabled", True) and ml.get("type") == "ai_matte" and ml.get("mattePath"):
-                return str(ml.get("mattePath"))
+                return (
+                    str(ml.get("mattePath")),
+                    max(0.0, float(ml.get("matteStartSec") or 0.0)),
+                    max(0.0, float(ml.get("matteDurationSec") or 0.0)),
+                )
     elif (params.get("mask") or {}).get("type") == "ai_matte":
-        return str((params.get("mask") or {}).get("mattePath") or "")
-    return ""
+        m = params.get("mask") or {}
+        return (
+            str(m.get("mattePath") or ""),
+            max(0.0, float(m.get("matteStartSec") or 0.0)),
+            max(0.0, float(m.get("matteDurationSec") or 0.0)),
+        )
+    return "", 0.0, 0.0
+
+
+def _resolve_matte_path(params: Dict[str, Any]) -> str:
+    return _resolve_matte_info(params)[0]
 
 
 def apply_wgpu_to_video(
@@ -463,13 +495,14 @@ def apply_wgpu_to_video(
 
         matte_dec = None
         matte_w, matte_h = 0, 0
-        matte_path = _resolve_matte_path(params)
+        matte_path, matte_start_sec, matte_dur_sec = _resolve_matte_info(params)
         if matte_path and Path(matte_path).exists():
             m_meta = probe_video_basic(Path(matte_path))
             matte_w, matte_h = m_meta["width"], m_meta["height"]
             m_cmd = ["ffmpeg", "-v", "error"]
-            if start_sec > 0:
-                m_cmd += ["-ss", f"{start_sec:.3f}"]
+            matte_seek = max(0.0, start_sec - matte_start_sec)
+            if matte_seek > 0:
+                m_cmd += ["-ss", f"{matte_seek:.3f}"]
             m_cmd += ["-i", matte_path]
             if duration_sec > 0:
                 m_cmd += ["-t", f"{duration_sec:.3f}"]
@@ -480,17 +513,25 @@ def apply_wgpu_to_video(
         matte_frame_bytes = matte_w * matte_h
         frames = 0
         t_gpu = 0.0
+        half_frame_sec = 0.5 / max(1.0, use_fps)
         try:
             while True:
                 buf = dec.stdout.read(frame_bytes)
                 if len(buf) < frame_bytes:
                     break
-                if matte_dec is not None and matte_dec.stdout is not None and matte_frame_bytes > 0:
+                cur_sec = start_sec + (frames / max(1e-3, use_fps))
+                if (
+                    matte_dec is not None
+                    and matte_dec.stdout is not None
+                    and matte_frame_bytes > 0
+                    and cur_sec + half_frame_sec >= matte_start_sec
+                    and (matte_dur_sec <= 0.0 or matte_start_sec <= 0.0 or cur_sec <= matte_start_sec + matte_dur_sec + 0.05)
+                ):
                     mbuf = matte_dec.stdout.read(matte_frame_bytes)
                     if len(mbuf) == matte_frame_bytes:
                         eng.upload_matte_gray_u8(mbuf, matte_w, matte_h)
                 tg0 = time.monotonic()
-                graded = eng.process_frame_bytes(buf, params, frame_idx=frames)
+                graded = eng.process_frame_bytes(buf, params, frame_idx=frames, cur_time_sec=cur_sec)
                 t_gpu += time.monotonic() - tg0
                 try:
                     enc.stdin.write(graded)

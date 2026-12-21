@@ -203,7 +203,7 @@ class _WhisperStreamSession:
         self._on_done = on_done
         self._proc = subprocess.Popen(
             [sys.executable, "-c", _WHISPER_STREAM_CODE],
-            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, bufsize=1,
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, bufsize=1,
         )
         self._reader = threading.Thread(target=self._read_loop, daemon=True)
         self._reader.start()
