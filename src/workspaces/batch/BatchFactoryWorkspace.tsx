@@ -6,6 +6,7 @@ import { BatchReviewQueue, type BatchQueueItem } from "../editor/BatchReviewQueu
 import { resolveMediaUrl } from "../../utils/mediaUrl";
 import { turnStyle } from "../references/Blueprint";
 import { DayMemoryPanel } from "./DayMemoryPanel";
+import { ReferenceCatalogSection } from "./ReferenceCatalogSection";
 
 type DayInfo = { name: string; path: string; clipCount: number; indexed: boolean };
 type RenderedItem = BatchQueueItem & { jobId: string; video?: string; rotation?: number };
@@ -154,7 +155,7 @@ function ReferencePreviewModal({
         </div>
         <div className="flex items-center gap-2">
           <button
-            disabled={busy || !refMatch.aiCastReady}
+            disabled={busy || refMatch.slots.length === 0}
             onClick={() => onOpenEditor(activeSlotIdx)}
             className="px-3 py-1.5 rounded-lg bg-studio-marigold text-black font-bold disabled:opacity-40"
           >
@@ -162,7 +163,7 @@ function ReferencePreviewModal({
           </button>
           {!renderedProxyPath && (
             <button
-              disabled={busy || !refMatch.aiCastReady}
+              disabled={busy || refMatch.slots.length === 0}
               onClick={onRenderProxy}
               className="px-2.5 py-1.5 rounded-lg bg-studio-bg border border-studio-border text-slate-200 hover:border-studio-marigold disabled:opacity-40"
             >
@@ -170,7 +171,7 @@ function ReferencePreviewModal({
             </button>
           )}
           <button
-            disabled={busy || !refMatch.aiCastReady}
+            disabled={busy || refMatch.slots.length === 0}
             onClick={onOpenFcp}
             className="px-2.5 py-1.5 rounded-lg bg-emerald-500/20 border border-emerald-500/50 text-emerald-200 font-semibold hover:bg-emerald-500/30 disabled:opacity-40"
           >
@@ -367,6 +368,9 @@ function SyncCompare({ item, onClose }: { item: RenderedItem; onClose: () => voi
 
 export function BatchFactoryWorkspace() {
   const defaultBin = useStudioStore((s) => deriveBinDir(s.project));
+  const activeTab = useStudioStore((s) => s.activeTab);
+  const mainRef = useRef<HTMLElement>(null);
+  const previewAnchorRef = useRef<HTMLDivElement>(null);
   const [days, setDays] = useState<DayInfo[]>([]);
   const [dir, setDir] = useState("");
   const [board, setBoard] = useState<DayDiscoveryBoard | null>(null);
@@ -396,6 +400,43 @@ export function BatchFactoryWorkspace() {
     sessionStorage.setItem(QUEUE_KEY, JSON.stringify(next));
     setRenders(next);
   };
+
+  const stopAllMedia = () => {
+    const root = mainRef.current;
+    if (root) {
+      root.querySelectorAll("video, audio").forEach((el) => {
+        try {
+          (el as HTMLMediaElement).pause();
+        } catch {
+          // ignore
+        }
+      });
+    }
+    setPreviewRefId(null);
+    setCompare(null);
+    setPreviewYapId(null);
+  };
+
+  // Stop any playing Batch Factory preview audio immediately when leaving the tab
+  useEffect(() => {
+    if (activeTab !== "batch") {
+      stopAllMedia();
+    }
+  }, [activeTab]);
+
+  const openPreview = (refId: string) => {
+    setPreviewRefId(refId);
+    requestAnimationFrame(() => {
+      previewAnchorRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+    });
+  };
+  useEffect(() => {
+    if (!previewRefId && !compare) return;
+    const id = requestAnimationFrame(() => {
+      previewAnchorRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+    });
+    return () => cancelAnimationFrame(id);
+  }, [previewRefId, compare]);
 
   async function loadBoard(d: string) {
     if (!d) return;
@@ -441,6 +482,7 @@ export function BatchFactoryWorkspace() {
   }
 
   async function openInEditor(payload: Record<string, unknown>, label: string, selectSlotIndex?: number) {
+    stopAllMedia();
     setErr("");
     setBusy(`Opening ${label} in Editor…`);
     try {
@@ -499,6 +541,7 @@ export function BatchFactoryWorkspace() {
   }
 
   const aiReadyRefs = (board?.referenceMatches ?? []).filter((r) => r.aiCastReady);
+  const otherVaultRefs = (board?.referenceMatches ?? []).filter((r) => !r.aiCastReady);
   const previewRef = previewRefId ? (board?.referenceMatches.find((r) => r.refId === previewRefId) ?? null) : null;
   const aiRankedYaps = (board?.minedYaps ?? []).filter((y) => typeof y.aiRank === "number");
   const shownRefs = aiReadyRefs;
@@ -511,7 +554,7 @@ export function BatchFactoryWorkspace() {
   const fmtTok = (n: number) => (n >= 1000 ? `${(n / 1000).toFixed(1)}k` : String(n));
 
   return (
-    <main className="flex-1 min-w-0 overflow-auto bg-studio-bg text-slate-100 text-xs p-5 space-y-6">
+    <main ref={mainRef} className="flex-1 min-w-0 overflow-auto bg-studio-bg text-slate-100 text-xs p-5 space-y-6">
       <header className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-studio-border bg-studio-panel p-4">
         <div className="flex flex-wrap items-center gap-3">
           <div>
@@ -645,6 +688,7 @@ export function BatchFactoryWorkspace() {
           </div>
         </div>
       )}
+      <div ref={previewAnchorRef} className="scroll-mt-4" />
       {previewRef && (
         <ReferencePreviewModal
           refMatch={previewRef}
@@ -682,7 +726,7 @@ export function BatchFactoryWorkspace() {
           onApprove={(p) => saveRenders(renders.map((r) => (r.proxyMp4Path === p ? { ...r, status: "approved" } : r)))}
           onDiscard={(p) => saveRenders(renders.filter((r) => r.proxyMp4Path !== p))}
           onReview={(p) => { const f = renders.find((r) => r.proxyMp4Path === p); if (f?.video) setCompare(f); }}
-          onMarkup={(id) => { const st = useStudioStore.getState(); void st.loadProject(id); st.setActiveTab("editor"); }} />
+          onMarkup={(id) => { stopAllMedia(); const st = useStudioStore.getState(); void st.loadProject(id); st.setActiveTab("editor"); }} />
       )}
 
       {board && !board.indexed && (
@@ -717,6 +761,28 @@ export function BatchFactoryWorkspace() {
               {copiedPrompt ? "✓ Copied Audit Prompt for Chat" : `Copy AI Audit Prompt for ${board.dayName}`}
             </button>
           </div>
+          <ReferenceCatalogSection
+            refs={board.referenceMatches}
+            dayName={board.dayName}
+            busy={!!busy}
+            onPreview={(refId) => openPreview(refId)}
+            onPopulateAndOpen={(ref) =>
+              void openInEditor({ kind: "reference", refId: ref.refId, framingMode, hookText }, ref.title, 0)
+            }
+            onOpenBlankTemplate={(ref) =>
+              void openInEditor(
+                {
+                  kind: "reference",
+                  refId: ref.refId,
+                  framingMode,
+                  hookText,
+                  flaggedSlotIndices: ref.slots.map((s) => s.slotIndex),
+                },
+                `${ref.title} (Blank Template)`,
+                0
+              )
+            }
+          />
         </div>
       )}
 
@@ -781,7 +847,7 @@ export function BatchFactoryWorkspace() {
                         t={0.5}
                         rot={ref.rotation}
                         badge="REF"
-                        onClick={() => setPreviewRefId(ref.refId)}
+                        onClick={() => openPreview(ref.refId)}
                       />
                       <span className="text-slate-500">→</span>
                       {ref.sampleThumbs.map((t, k) => (
@@ -851,6 +917,28 @@ export function BatchFactoryWorkspace() {
                 </div>
               ))}
             </div>
+            <ReferenceCatalogSection
+              refs={otherVaultRefs}
+              dayName={board.dayName}
+              busy={!!busy}
+              onPreview={(refId) => openPreview(refId)}
+              onPopulateAndOpen={(ref) =>
+                void openInEditor({ kind: "reference", refId: ref.refId, framingMode, hookText }, ref.title, 0)
+              }
+              onOpenBlankTemplate={(ref) =>
+                void openInEditor(
+                  {
+                    kind: "reference",
+                    refId: ref.refId,
+                    framingMode,
+                    hookText,
+                    flaggedSlotIndices: ref.slots.map((s) => s.slotIndex),
+                  },
+                  `${ref.title} (Blank Template)`,
+                  0
+                )
+              }
+            />
           </section>
 
           {/* 2. AI-CURATED YAPPING SHORTS */}
