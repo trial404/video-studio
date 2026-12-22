@@ -29,13 +29,18 @@ def fnv1a_hex(canonical: str) -> str:
 
 def compute_ref_slots_hash(ref_id: str, slots: List[Dict[str, Any]]) -> str:
     ordered = sorted(slots, key=lambda s: int(s["slotIndex"]))
-    body = ";".join(
-        f"{int(s['slotIndex'])}:BLANK:0:0"
-        if s.get("unfilled") or not str(s.get("assetId") or "").strip()
-        else f"{int(s['slotIndex'])}:{s['assetId']}:{_round_ms(s.get('sourceInSec') or 0.0)}:{_round_ms(s.get('sourceOutSec') or 0.0)}"
-        for s in ordered
-    )
-    return fnv1a_hex(f"{ref_id}|{body}")
+    parts: List[str] = []
+    for s in ordered:
+        sidx = int(s["slotIndex"])
+        if s.get("unfilled") or not str(s.get("assetId") or "").strip():
+            parts.append(f"{sidx}:BLANK:0:0")
+            continue
+        base = f"{sidx}:{s['assetId']}:{_round_ms(s.get('sourceInSec') or 0.0)}:{_round_ms(s.get('sourceOutSec') or 0.0)}"
+        rate = s.get("playbackRate")
+        if rate is not None and abs(float(rate) - 1.0) > 0.005:
+            base += f"@{int(round(float(rate) * 100))}"
+        parts.append(base)
+    return fnv1a_hex(f"{ref_id}|{';'.join(parts)}")
 
 
 def compute_live_quotes_hash(quotes: List[Dict[str, Any]]) -> str:
@@ -204,7 +209,9 @@ def verify_ref_slots(day_folder: Path, ref_id: str, slots: List[Dict[str, Any]],
         aid = "" if is_blank else str(sl["assetId"])
         in_s = 0.0 if is_blank else float(sl.get("sourceInSec") or 0.0)
         out_s = 0.0 if is_blank else float(sl.get("sourceOutSec") or 0.0)
-        req_dur = float(sl.get("durationSec") or (out_s - in_s) or 1.0)
+        rate = 1.0 if is_blank else float(sl.get("playbackRate") or 1.0)
+        req_dur = float(sl.get("durationSec") or ((out_s - in_s) / max(0.25, rate)) or 1.0)
+        req_src_dur = req_dur * rate
         ref_spec = (ref_ctx.get("slotSpecs") or {}).get(sidx) or {}
         role_lbl = str(sl.get("roleLabel") or ref_spec.get("visualIntent") or "")
         exp_motion = str(sl.get("expectedMotion") or "")
@@ -248,8 +255,18 @@ def verify_ref_slots(day_folder: Path, ref_id: str, slots: List[Dict[str, Any]],
             cap = cv2.VideoCapture(str(proxy_p))
             fps = float(cap.get(cv2.CAP_PROP_FPS) or asset.get("sourceFps") or 30.0)
             dur_s = float(asset.get("durationSec") or (int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0) / max(1.0, fps)))
-            if in_s < 0.0 or out_s > dur_s + 0.05 or (out_s - in_s) < max(0.2, req_dur - 0.05):
+            if in_s < 0.0 or out_s > dur_s + 0.05 or (out_s - in_s) < max(0.15, req_src_dur - 0.05):
                 errors.append("HANDLE_OVERRUN")
+            if rate < 0.99:
+                native_fps = float(asset.get("nativeFps") or asset.get("sourceFps") or 0.0)
+                if native_fps < 48.0:
+                    errors.append(f"SLOWMO_REQUIRES_60FPS_NATIVE(nativeFps={native_fps:.1f})")
+                has_speech_in_win = any(
+                    float(w.get("end") or 0.0) > in_s and float(w.get("start") or 0.0) < out_s
+                    for w in (asset.get("transcriptWords") or [])
+                )
+                if bool(asset.get("hasTalkingFace")) or has_speech_in_win:
+                    errors.append("SLOWMO_FORBIDDEN_ON_TALKING")
             for qz in asset.get("quarantinedZones") or []:
                 if min(out_s, float(qz.get("endSec") or 0.0)) - max(in_s, float(qz.get("startSec") or 0.0)) > 0.08:
                     errors.append(f"QUARANTINE_OVERLAP:{qz.get('reason', 'zone')}")
@@ -288,11 +305,13 @@ def verify_ref_slots(day_folder: Path, ref_id: str, slots: List[Dict[str, Any]],
                 warnings.append(f"WARN_CORNER_CHECK(occ={max_occ:.2f})")
 
         status = "FAIL" if errors else ("WARN" if warnings else "PASS")
-        banner = f"Slot #{sidx} | {aid} {in_s:.2f}-{out_s:.2f}s | {role_lbl[:52] or exp_motion or 'slot'} | {status}: {', '.join(errors + warnings) or 'OK'}"
+        rate_tag = f" @{rate:.2f}x" if abs(rate - 1.0) > 0.005 else ""
+        banner = f"Slot #{sidx} | {aid} {in_s:.2f}-{out_s:.2f}s{rate_tag} | {role_lbl[:48] or exp_motion or 'slot'} | {status}: {', '.join(errors + warnings) or 'OK'}"
         cand_tiles = [_fit_tile(fr, ts) for fr, ts in zip(frames, times)]
         rows.append(_render_row(banner, status, ref_tiles + cand_tiles, split_after=2 if paired_ref else 0))
         reports.append({
             "slotIndex": sidx, "assetId": aid, "sourceInSec": in_s, "sourceOutSec": out_s,
+            "playbackRate": round(rate, 3), "nativeFps": asset.get("nativeFps"),
             "status": status, "errors": errors, "warnings": warnings,
             "flow": flow_stats, "maxCornerOcclusion": round(max_occ, 3),
         })

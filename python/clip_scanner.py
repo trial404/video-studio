@@ -36,6 +36,7 @@ from clip_heuristics import (
 )
 from common import (
     HRP_PROXIES_DIR,
+    RAW_VIDEOS_DIR,
     RAW_VOLUME_DIR,
     PERSONAL_BRAND_MEDIA,
     SOUND_BANK_DIR,
@@ -73,6 +74,53 @@ def _fmt_ts(sec: float) -> str:
     m = int(sec // 60)
     s = sec - m * 60
     return f"{m:02d}:{s:05.2f}"
+
+
+def _probe_raw_native_fps(day_folder: Path, stem: str) -> Optional[float]:
+    """Probe the true capture FPS (e.g. 59.94 / 60.0 / 29.97) from VIDEO_STUDIO_RAW_ROOT/<day>."""
+    raw_dir = RAW_VIDEOS_DIR / day_folder.name
+    if not raw_dir.is_dir():
+        return None
+    cand: Optional[Path] = None
+    for ext in (".MOV", ".mov", ".MP4", ".mp4", ".M4V", ".m4v"):
+        p = raw_dir / f"{stem}{ext}"
+        if p.is_file():
+            cand = p
+            break
+    if cand is None:
+        return None
+    try:
+        proc = subprocess.run(
+            [
+                "ffprobe", "-v", "error", "-select_streams", "v:0",
+                "-show_entries", "stream=avg_frame_rate,r_frame_rate",
+                "-of", "default=noprint_wrappers=1:nokey=1",
+                str(cand),
+            ],
+            capture_output=True,
+            text=True,
+            timeout=6,
+        )
+        if proc.returncode != 0:
+            return None
+        for line in proc.stdout.strip().splitlines():
+            line = line.strip()
+            if not line or line == "0/0":
+                continue
+            if "/" in line:
+                num_s, den_s = line.split("/", 1)
+                num, den = float(num_s), float(den_s)
+                if den > 0 and num > 0:
+                    val = num / den
+                    if 10.0 <= val <= 240.0:
+                        return round(val, 2)
+            else:
+                val = float(line)
+                if 10.0 <= val <= 240.0:
+                    return round(val, 2)
+    except Exception:
+        return None
+    return None
 
 
 def _ensure_vision_face_binary() -> Optional[Path]:
@@ -1644,7 +1692,8 @@ def cmd_scan_day(jargs: Dict[str, Any]) -> Dict[str, Any]:
             if len(words) >= 12
             else []
         )
-        return aid, {
+        native_fps = _probe_raw_native_fps(day_folder, vp.stem)
+        entry: Dict[str, Any] = {
             "assetId": aid,
             "filename": vp.name,
             "proxyPath": str(vp),
@@ -1660,7 +1709,10 @@ def cmd_scan_day(jargs: Dict[str, Any]) -> Dict[str, Any]:
             "audioPeaks": aud.get("audioPeaks", []),
             "harvestedAudioPaths": aud["harvestedPaths"],
             "confidenceFlag": clip_conf,
-        }, preserved
+        }
+        if native_fps is not None:
+            entry["nativeFps"] = native_fps
+        return aid, entry, preserved
 
     sorted_items = sorted(raw_video_scans.items())
     carved_done = 0
@@ -1806,6 +1858,54 @@ def cmd_scan_day(jargs: Dict[str, Any]) -> Dict[str, Any]:
     }
 
 
+def cmd_backfill_native_fps(jargs: Dict[str, Any]) -> Dict[str, Any]:
+    """Probe true capture nativeFps from VIDEO_STUDIO_RAW_ROOT/<day> without re-running Stage A."""
+    day_folder = Path(str(jargs.get("dayFolder") or "")).expanduser().resolve()
+    idx_path = day_folder / "cache" / "clip_index.json"
+    if not idx_path.is_file():
+        raise FileNotFoundError(f"clip_index.json not found: {idx_path}")
+    doc = json.loads(idx_path.read_text(encoding="utf-8"))
+    assets = doc.get("assets") or {}
+    video_items = [
+        (aid, a) for aid, a in assets.items()
+        if (a.get("mediaType") or "video_clip") != "still_photo"
+    ]
+    probed = 0
+    fps60 = 0
+    fps30 = 0
+    missing = 0
+
+    def probe_one(item: Tuple[str, Dict[str, Any]]) -> Tuple[str, Optional[float]]:
+        aid, a = item
+        stem = Path(str(a.get("filename") or aid)).stem
+        return aid, _probe_raw_native_fps(day_folder, stem)
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        for aid, nfps in pool.map(probe_one, video_items):
+            if nfps is not None:
+                assets[aid]["nativeFps"] = nfps
+                probed += 1
+                if nfps >= 48.0:
+                    fps60 += 1
+                else:
+                    fps30 += 1
+            else:
+                missing += 1
+
+    tmp = idx_path.with_suffix(".json.tmp")
+    tmp.write_text(json.dumps(doc, indent=2), encoding="utf-8")
+    tmp.replace(idx_path)
+    return {
+        "clipIndexPath": str(idx_path),
+        "rawDayFolder": str(RAW_VIDEOS_DIR / day_folder.name),
+        "videoCount": len(video_items),
+        "probed": probed,
+        "fps60Count": fps60,
+        "fps30Count": fps30,
+        "missingRaw": missing,
+    }
+
+
 def cmd_search_library(jargs: Dict[str, Any]) -> Dict[str, Any]:
     """Cross-library search powered by SQLite + FTS5 Media Brain (`data/library.db`) across all domains."""
     roots = [Path(str(r)) for r in (jargs.get("roots") or [])] or [r for r in DEFAULT_LIBRARY_ROOTS if r.exists()]
@@ -1815,7 +1915,10 @@ def cmd_search_library(jargs: Dict[str, Any]) -> Dict[str, Any]:
 
 
 def main() -> None:
-    parser = build_cli_parser("Video Studio Stage-A 30-FPS Day Clip Scanner", ["scan-day", "search-library"])
+    parser = build_cli_parser(
+        "Video Studio Stage-A 30-FPS Day Clip Scanner",
+        ["scan-day", "search-library", "backfill-native-fps"],
+    )
     args = parser.parse_args()
     jargs = parse_json_args(args.json_args)
     try:
@@ -1823,6 +1926,8 @@ def main() -> None:
             emit_result(cmd_scan_day(jargs))
         elif args.subcommand == "search-library":
             emit_result(cmd_search_library(jargs))
+        elif args.subcommand == "backfill-native-fps":
+            emit_result(cmd_backfill_native_fps(jargs))
     except Exception as exc:
         emit_error(str(exc), {"exception": type(exc).__name__})
         sys.exit(1)
