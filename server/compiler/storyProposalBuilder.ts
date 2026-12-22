@@ -1,0 +1,139 @@
+import fs from "node:fs";
+import type { CleanShot, DayClipIndex, IndexedAsset } from "../../shared/clipIndexSchema";
+import type { EmergentStoryConcept } from "../../shared/dayAuditSchema";
+import type { MediaAsset, ProjectDocument } from "../../shared/schema";
+
+export interface BrollCandidate {
+  a: IndexedAsset;
+  s: CleanShot;
+}
+
+/**
+ * Populates a Story / Day Recap ProjectDocument with:
+ * - Story-matched sourceAssetIds prioritized ahead of general scenic B-roll
+ * - Interleaved live punchline quotes (V1_MAIN + A1_LIVE + S1_SUBS) when present
+ * - F5 rapid cadence (day_recap) vs F6 breathing cadence (standalone/tension essay)
+ * - V3_TITLES opening story hook card
+ */
+export function populateStoryTimeline(params: {
+  doc: ProjectDocument;
+  idx: DayClipIndex;
+  broll: BrollCandidate[];
+  auditStory?: EmergentStoryConcept;
+  totF: number;
+  fps: number;
+  takeIndex?: number;
+  hasPolishedVo: boolean;
+  buildAsset: (id: string, filename: string, proxyPath: string, isStill: boolean, durFrames: number, fps?: number) => MediaAsset;
+}): void {
+  const { doc, idx, broll, auditStory, totF, fps, hasPolishedVo, buildAsset } = params;
+  const toF = (sec: number) => Math.max(0, Math.round(sec * fps));
+  const v1 = doc.tracks.find((t) => t.id === "V1_MAIN")!;
+  const a1 = doc.tracks.find((t) => t.id === "A1_LIVE")!;
+  const v3 = doc.tracks.find((t) => t.id === "V3_TITLES");
+  const s1 = doc.tracks.find((t) => t.id === "S1_SUBS");
+
+  const preferredIds = new Set(auditStory?.sourceAssetIds ?? []);
+  const orderedBroll = [
+    ...broll.filter((p) => preferredIds.has(p.a.assetId)),
+    ...broll.filter((p) => !preferredIds.has(p.a.assetId)),
+  ];
+  const quotes = (auditStory?.livePunchlineQuotes ?? []).filter((q) => {
+    const a = idx.assets[q.assetId];
+    return Boolean(a?.proxyPath && fs.existsSync(a.proxyPath) && q.outSec > q.inSec + 0.5);
+  });
+
+  let curF = 0;
+  let step = (params.takeIndex ?? 0) * 3;
+  let prev = "";
+
+  const appendLiveQuote = (q: (typeof quotes)[number], qi: number) => {
+    const a = idx.assets[q.assetId];
+    if (!a) return;
+    if (!doc.assets[a.assetId]) doc.assets[a.assetId] = buildAsset(a.assetId, a.filename, a.proxyPath, false, toF(a.durationSec), fps);
+    const durF = Math.max(30, Math.min(toF(q.outSec - q.inSec), Math.max(30, totF - curF)));
+    const clipId = `v1_live_${qi}`;
+    const audioId = `a1_live_${qi}`;
+    v1.items.push({
+      id: clipId, trackId: "V1_MAIN", type: "video", assetId: a.assetId,
+      startFrame: curF, durationInFrames: durF, trimBeforeFrames: toF(q.inSec),
+      playbackRate: 1, transform: { scale: 1, xPct: 0, yPct: 0 },
+      linkedAudioClipId: audioId, whySelected: `Live breakout: "${q.quote.slice(0, 60)}"`,
+    });
+    a1.items.push({
+      id: audioId, trackId: "A1_LIVE", type: "audio", assetId: a.assetId,
+      startFrame: curF, durationInFrames: durF, trimBeforeFrames: toF(q.inSec),
+      gainDb: 0, fadeInFrames: 4, fadeOutFrames: 6, dspProfile: "live_trail_48k",
+      linkedVideoClipId: clipId,
+    });
+    if (s1) {
+      const realWords = (a.transcriptWords ?? []).filter((w) => w.end > q.inSec && w.start < q.outSec);
+      if (realWords.length > 0) {
+        s1.items.push({
+          id: `sub_live_${qi}`, trackId: "S1_SUBS", type: "subtitle_phrase", sourceAudioClipId: audioId,
+          startFrame: curF, durationInFrames: durF,
+          words: realWords.map((w, wi) => {
+            const relStart = Math.max(0, Math.min(durF - 1, toF(Math.max(0, w.start - q.inSec))));
+            const relEnd = Math.max(relStart + 1, Math.min(durF, toF(Math.max(0, w.end - q.inSec))));
+            return { id: `slw_${qi}_${wi}`, text: w.word.trim(), relStartFrame: relStart, relEndFrame: relEnd };
+          }),
+        });
+      } else if (q.quote.trim()) {
+        const qWords = q.quote.trim().split(/\s+/);
+        const wDur = Math.max(2, Math.floor(durF / Math.max(1, qWords.length)));
+        s1.items.push({
+          id: `sub_live_${qi}`, trackId: "S1_SUBS", type: "subtitle_phrase", sourceAudioClipId: audioId,
+          startFrame: curF, durationInFrames: durF,
+          words: qWords.map((w, wi) => ({
+            id: `slw_${qi}_${wi}`, text: w, relStartFrame: wi * wDur, relEndFrame: Math.min(durF, (wi + 1) * wDur),
+          })),
+        });
+      }
+    }
+    prev = a.assetId;
+    curF += durF;
+  };
+
+  const appendBrollSpan = (spanF: number) => {
+    const targetEnd = Math.min(totF, curF + spanF);
+    const isFastRecap = auditStory?.category === "day_recap";
+    while (curF < targetEnd && orderedBroll.length) {
+      let p = orderedBroll[step++ % orderedBroll.length];
+      if (p.a.assetId === prev && orderedBroll.length > 1) p = orderedBroll[step++ % orderedBroll.length];
+      prev = p.a.assetId;
+      if (!doc.assets[p.a.assetId]) doc.assets[p.a.assetId] = buildAsset(p.a.assetId, p.a.filename, p.a.proxyPath, false, toF(p.a.durationSec), fps);
+      const availF = Math.max(15, toF(Math.min(p.s.cleanOutSec, p.a.durationSec) - p.s.cleanInSec));
+      const capF = isFastRecap ? (step % 2 === 0 ? 54 : 42) : (step % 3 === 0 ? 96 : 66);
+      const durF = Math.min(targetEnd - curF, Math.min(availF, capF));
+      v1.items.push({
+        id: `v1_${curF}`, trackId: "V1_MAIN", type: "video", assetId: p.a.assetId, startFrame: curF, durationInFrames: durF,
+        trimBeforeFrames: toF(p.s.cleanInSec), playbackRate: 1, transform: { scale: 1, xPct: 0, yPct: 0 },
+        whySelected: preferredIds.has(p.a.assetId) ? "Story-matched scenic B-roll" : "Supporting day B-roll",
+      });
+      curF += durF;
+    }
+  };
+
+  if (quotes.length > 0 && !hasPolishedVo) {
+    const quoteTotF = quotes.reduce((sum, q) => sum + toF(q.outSec - q.inSec), 0);
+    const brollBudgetPerGap = Math.max(60, Math.floor(Math.max(0, totF - quoteTotF) / Math.max(1, quotes.length)));
+    quotes.forEach((q, qi) => {
+      appendLiveQuote(q, qi);
+      if (curF < totF) appendBrollSpan(brollBudgetPerGap);
+    });
+    if (curF < totF) appendBrollSpan(totF - curF);
+  } else {
+    appendBrollSpan(totF);
+  }
+
+  if (v3 && v1.items.length > 0 && auditStory?.hookHeadline) {
+    const headline = auditStory.hookHeadline.trim().slice(0, 72);
+    v3.items.push({
+      id: "v3_story_hook", trackId: "V3_TITLES", type: "depth_title", targetVideoClipId: v1.items[0].id,
+      startFrame: 6, durationInFrames: Math.min(Math.round(3.2 * fps), Math.max(24, curF - 8)),
+      maskMode: "none", depthCutoff: 0.5, depthFeather: 0.04, headline, animation: "fade_track_wide",
+      typography: { fontFamily: "Georgia", headlineSizePx: 44, yPercent: 26, colorHex: "#F8F6F0", opacity: 0.96 },
+      label: `Story Hook: ${headline.slice(0, 32)}`,
+    });
+  }
+}

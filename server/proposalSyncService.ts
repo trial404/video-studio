@@ -17,6 +17,7 @@ import {
   type TimelineItem,
   type VideoClipItem,
 } from "../shared/schema";
+import { populateStoryTimeline } from "./compiler/storyProposalBuilder";
 import { compileYapTrialReels } from "./compiler/yapMinerCompiler";
 import { RAW_VIDEOS_ROOT, RAW_VOLUME_ROOT } from "./config";
 import type { DayDiscoveryBoard, DiscoveredRefMatch, MatchedRefSlot } from "./discoveryEngine";
@@ -460,8 +461,13 @@ export async function upsertStoryProposalProject(params: {
       curF = vCur;
     });
   } else {
+    const auditStory =
+      board.dayAudit?.emergentStories.find((s) => s.conceptId === canonicalStoryId) ??
+      board.dayAudit?.emergentStories.find((s) => params.title && s.title.trim().toLowerCase() === params.title.trim().toLowerCase());
+
     let polished: string | null = null;
-    let totF = toF(Math.max(20, Math.min(120, Math.round(((params.scriptText || "").split(/\s+/).length || 100) / 2.4))));
+    const baseSec = auditStory?.estimatedSec ?? Math.round(((params.scriptText || "").split(/\s+/).length || 100) / 2.4);
+    let totF = toF(Math.max(20, Math.min(120, baseSec)));
     if (params.rawVoPath) {
       if (!broll.length) throw new Error("No B-roll shots available.");
       polished = path.join(REPO_ROOT, "data", "cache", "voice-takes", `${target.projectId}.wav`);
@@ -476,21 +482,17 @@ export async function upsertStoryProposalProject(params: {
     doc = createEmptyProject({ projectId: target.projectId, title, dayFolder: dir, rawDayFolder: target.rawDayFolder, editDir: target.editDir, fps: FPS });
     doc.meta.domain = target.domain;
     doc.subtitleStyle.yPercent = 68;
-    const v1 = doc.tracks.find((t) => t.id === "V1_MAIN")!;
-    let curF = 0, step = (params.takeIndex ?? 0) * 3, prev = "";
-    while (curF < totF && broll.length) {
-      let p = broll[step++ % broll.length];
-      if (p.a.assetId === prev && broll.length > 1) p = broll[step++ % broll.length];
-      prev = p.a.assetId;
-      if (!doc.assets[p.a.assetId]) doc.assets[p.a.assetId] = buildMediaAsset(p.a.assetId, p.a.filename, p.a.proxyPath, false, toF(p.a.durationSec));
-      const availF = Math.max(15, toF(Math.min(p.s.cleanOutSec, p.a.durationSec) - p.s.cleanInSec));
-      const durF = Math.min(totF - curF, Math.min(availF, step % 3 === 0 ? 96 : 66));
-      v1.items.push({
-        id: `v1_${curF}`, trackId: "V1_MAIN", type: "video", assetId: p.a.assetId, startFrame: curF, durationInFrames: durF,
-        trimBeforeFrames: toF(p.s.cleanInSec), playbackRate: 1, transform: { scale: 1, xPct: 0, yPct: 0 },
-      });
-      curF += durF;
-    }
+    populateStoryTimeline({
+      doc,
+      idx,
+      broll,
+      auditStory,
+      totF,
+      fps: FPS,
+      takeIndex: params.takeIndex,
+      hasPolishedVo: Boolean(polished),
+      buildAsset: buildMediaAsset,
+    });
     if (polished && fs.existsSync(polished)) {
       doc.assets.vo_m = { id: "vo_m", kind: "vo", filename: path.basename(polished), proxyPath: polished, durationFrames: totF, width: 0, height: 0 };
       doc.tracks.find((t) => t.id === "A2_VO")!.items.push({
