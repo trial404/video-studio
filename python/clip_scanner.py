@@ -1307,7 +1307,7 @@ def _heuristic_yaps(
             trims.append([round(gap_s + 0.25, 2), round(gap_e - 0.2, 2)])
     hook = " ".join(str(w.get("word") or "").strip() for w in usable[:12]).strip()
     return [{
-        "yapId": f"{aid}_y01",
+        "yapId": f"{aid}_yap_01",
         "assetId": aid,
         "inSec": round(in_sec, 2),
         "outSec": round(out_sec, 2),

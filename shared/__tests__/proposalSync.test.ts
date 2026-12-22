@@ -22,7 +22,7 @@ import {
   projectStore,
   REFERENCES_ROOT,
 } from "../../server/projectStore";
-import { resolveProposalPaths } from "../../server/proposalSyncService";
+import { resolveProposalPaths, upsertYapProposalProject } from "../../server/proposalSyncService";
 import { handleWgpuStaticRoutes, saveUploadedCubeLut } from "../../server/routes/finishRoutes";
 import { parseCubeText } from "../../src/workspaces/finish/wgpuMath";
 import { resolveDeterministicProposalId, splitDeterministicProjectId } from "../proposalId";
@@ -421,20 +421,21 @@ describe("Spec #02 — Deterministic Proposal Identity, Tab 1/2/3 Sync & Effects
       flaggedSlotIndices: [1],
     });
     expect(open2.projectId).toBe(open1.projectId);
-    expect(open2.project.revision).toBe(3);
+    // ren1 was a no-op (kept revision 1), open2 changed hookText + flaggedSlotIndices -> revision 2
+    expect(open2.project.revision).toBe(2);
 
     const v3Hook = open2.project.tracks.find((t) => t.id === "V3_TITLES")?.items.find((i) => i.id === "v3_intro_hook");
     expect(v3Hook && "headline" in v3Hook ? v3Hook.headline : "").toBe("High Alpine Morning");
     const slot2 = open2.project.tracks.find((t) => t.id === "V1_MAIN")?.items[1];
     expect(slot2?.needsChange).toBe(true);
 
-    // Yap: open twice + render -> 1 folder
+    // Yap: open twice + render -> 1 folder, idempotent read-only open does not bump revision
     const yapOpen1 = await openDiscoveredProposalInEditor({ dir: dayDir, kind: "yap", yapId });
     const yapRen = await renderDiscoveredProposal({ dir: dayDir, kind: "yap", yapId });
     const yapOpen2 = await openDiscoveredProposalInEditor({ dir: dayDir, kind: "yap", yapId });
     expect(yapRen.jobs[0].projectId).toBe(yapOpen1.projectId);
     expect(yapOpen2.projectId).toBe(yapOpen1.projectId);
-    expect(yapOpen2.project.revision).toBe(3);
+    expect(yapOpen2.project.revision).toBe(1);
 
     // Story: open + render with matching title -> 1 folder
     const storyOpen = await openDiscoveredProposalInEditor({
@@ -697,5 +698,70 @@ describe("Spec #02 — Deterministic Proposal Identity, Tab 1/2/3 Sync & Effects
       { encoding: "utf-8" }
     ).trim();
     expect(JSON.parse(pyCheck)).toEqual(["s1", "s2"]);
+  });
+
+  it("Test 6 (Milestone 2): enforces audioContract + hardDisqualifiers, idempotent Open in Editor, and unified yapId lookup", async () => {
+    const { dayDir, refId } = setupSyntheticDayFixture();
+    const refJsonPath = path.join(REFERENCES_ROOT, "cards", refId, "ref.json");
+    const refDoc = JSON.parse(fs.readFileSync(refJsonPath, "utf-8"));
+    refDoc.audioContract = "platform_native_audio";
+    refDoc.telemetry.audio.integratedLufs = -38.5;
+    refDoc.humanSpec = {
+      whySaved: "Locked alpine calm",
+      unifyingLaw: "Zero shaky walk",
+      allowableSubstitutions: "Rock-braced hold",
+      hardDisqualifiers: "No still photos, no walking shots",
+    };
+    fs.writeFileSync(refJsonPath, JSON.stringify(refDoc, null, 2));
+
+    // Add a harvested ambient audio file on IMG_0001
+    const ambFile = path.join(dayDir, "cache", "amb_wind.wav");
+    fs.writeFileSync(ambFile, "RIFF-stub");
+    const idxPath = path.join(dayDir, "cache", "clip_index.json");
+    const idxDoc = JSON.parse(fs.readFileSync(idxPath, "utf-8"));
+    idxDoc.assets.IMG_0001.harvestedAudioPaths = [ambFile];
+    fs.writeFileSync(idxPath, JSON.stringify(idxDoc, null, 2));
+
+    const board = discoverDay(dayDir);
+    const match = board.referenceMatches.find((r) => r.refId === refId)!;
+    expect(match.audioContract).toBe("platform_native_audio");
+    expect(match.audioContractNote).toContain("Platform-native");
+
+    // platform_native_audio must NOT attach dirty refVideoPath to A3_MUSIC, and enables dualStemTrendingExport + A4 ambience
+    const openedRef = await openDiscoveredProposalInEditor({ dir: dayDir, kind: "reference", refId });
+    expect(openedRef.project.tracks.find((t) => t.id === "A3_MUSIC")!.items).toHaveLength(0);
+    expect(openedRef.project.meta.dualStemTrendingExport).toBe(true);
+    expect(openedRef.project.tracks.find((t) => t.id === "A4_SFX")!.items.some((i) => i.id === "a4_platform_amb")).toBe(true);
+
+    // Idempotent Open in Editor on Story after user edit must NOT bump revision or write
+    const openedStory = await openDiscoveredProposalInEditor({
+      dir: dayDir,
+      kind: "emergent_story",
+      storyId: "ridge_recap_01",
+      title: "Ridge Traverse Recap",
+    });
+    await projectStore.applyOperations(openedStory.projectId, {
+      actor: "user",
+      ops: [{ op: "update_item", itemId: openedStory.project.tracks.find((t) => t.id === "V1_MAIN")!.items[0].id, patch: { humanLocked: true } }],
+      summary: "User locked opener",
+    });
+    const revBefore = (await projectStore.getProject(openedStory.projectId))!.revision;
+    const upsertSpy = vi.spyOn(projectStore, "upsertProjectDocument");
+    const reopenedStory = await openDiscoveredProposalInEditor({
+      dir: dayDir,
+      kind: "emergent_story",
+      storyId: "ridge_recap_01",
+      title: "Ridge Traverse Recap",
+    });
+    expect(reopenedStory.project.revision).toBe(revBefore);
+    expect(upsertSpy).not.toHaveBeenCalled();
+
+    // Headless upsertYapProposalProject without board resolves both IMG_0010_yap_01 and legacy IMG_0010_y01
+    upsertSpy.mockRestore();
+    const headlessYap = await upsertYapProposalProject({ dir: dayDir, yapId: "IMG_0010_yap_01" });
+    expect(headlessYap.project.projectId).toContain("img_0010_yap_01");
+    const legacyAliasYap = await upsertYapProposalProject({ dir: dayDir, yapId: "IMG_0010_y01" });
+    expect(legacyAliasYap.project.projectId).toBe(headlessYap.project.projectId);
+    expect(legacyAliasYap.project.revision).toBe(headlessYap.project.revision);
   });
 });

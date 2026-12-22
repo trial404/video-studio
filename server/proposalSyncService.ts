@@ -17,10 +17,11 @@ import {
   type TimelineItem,
   type VideoClipItem,
 } from "../shared/schema";
+import { applyReferenceAudioContract } from "./compiler/referenceAudioHelper";
 import { populateStoryTimeline } from "./compiler/storyProposalBuilder";
 import { compileYapTrialReels } from "./compiler/yapMinerCompiler";
 import { RAW_VIDEOS_ROOT, RAW_VOLUME_ROOT } from "./config";
-import type { DayDiscoveryBoard, DiscoveredRefMatch, MatchedRefSlot } from "./discoveryEngine";
+import { mineYaps, normalizeYapIdAlias, type DayDiscoveryBoard, type DiscoveredRefMatch, type MatchedRefSlot } from "./discoveryEngine";
 import { readClipIndex } from "./indexOrchestrator";
 import { CURIOSITY_EDITS_ROOT, FITNESS_EDITS_ROOT, HRP_EDITS_ROOT, PAPER_EXPLAINERS_ROOT, projectStore } from "./projectStore";
 import { REPO_ROOT, runPythonJob } from "./pythonBridge";
@@ -92,6 +93,13 @@ function carryForwardFinishMeta(existing: ProjectDocument, dst: ProjectDocument)
   if (existing.meta.opticalFinish) dst.meta.opticalFinish = structuredClone(existing.meta.opticalFinish);
   if (existing.meta.gradedClipsByClipId) dst.meta.gradedClipsByClipId = structuredClone(existing.meta.gradedClipsByClipId);
   if (existing.meta.colorStripManifestPath) dst.meta.colorStripManifestPath = existing.meta.colorStripManifestPath;
+}
+
+function normalizeDocForIdempotency(doc: ProjectDocument): string {
+  const copy = structuredClone(doc) as Record<string, unknown>;
+  delete copy.revision;
+  delete copy.updatedAt;
+  return JSON.stringify(copy);
 }
 
 function hasUserTimelineOrFinishWork(doc: ProjectDocument): boolean {
@@ -212,17 +220,15 @@ export async function upsertReferenceProposalProject(params: {
     curF += durF;
   });
 
-  if (fs.existsSync(match.refVideoPath) && curF > 0) {
-    doc.assets.ref_audio = {
-      id: "ref_audio", filename: path.basename(match.refVideoPath), kind: "music",
-      proxyPath: match.refVideoPath, durationFrames: curF, sourceFps: FPS, width: 0, height: 0,
-    };
-    doc.tracks.find((t) => t.id === "A3_MUSIC")!.items.push({
-      id: "a3_ref", type: "audio", trackId: "A3_MUSIC", assetId: "ref_audio",
-      startFrame: 0, durationInFrames: curF, trimBeforeFrames: 0, gainDb: -1.5,
-      fadeInFrames: 0, fadeOutFrames: 12, dspProfile: "music_rhodes_bed",
-    });
-  }
+  applyReferenceAudioContract({
+    doc,
+    idx,
+    refVideoPath: match.refVideoPath,
+    audioContract: match.audioContract,
+    refAudioLufs: match.refAudioLufs,
+    durationFrames: curF,
+    fps: FPS,
+  });
 
   const existing = await projectStore.getProject(target.projectId);
   if (existing) {
@@ -301,6 +307,17 @@ export async function upsertReferenceProposalProject(params: {
   }
 
   const parsed = ProjectDocumentSchema.parse(doc);
+  if (existing && normalizeDocForIdempotency(existing) === normalizeDocForIdempotency(parsed)) {
+    const existingPath = (await projectStore.resolveProjectPath(target.projectId)) ?? target.projectJsonPath;
+    return {
+      project: existing,
+      projectJsonPath: existingPath,
+      editDir: target.editDir,
+      groupOutRoot: target.groupOutRoot,
+      match: match as DiscoveredRefMatch,
+      created: false,
+    };
+  }
   const upserted = await projectStore.upsertProjectDocument(parsed, {
     actor: "agent",
     summary: existing ? `Synced ${parsed.meta.title}` : `Created ${parsed.meta.title}`,
@@ -326,18 +343,32 @@ export async function upsertYapProposalProject(params: {
   const idx = params.idx ?? readClipIndex(params.dir);
   if (!idx) throw new Error(`No clip_index.json in ${params.dir}`);
   const wantId = params.yapId || "";
-  const fromBoard = params.board?.minedYaps.find((y) => y.yapId === wantId);
+  const normWantId = normalizeYapIdAlias(wantId);
+  const fromBoard = params.board?.minedYaps.find((y) => normalizeYapIdAlias(y.yapId) === normWantId);
   let resolvedYap: YapCandidate | null = fromBoard
     ? {
-        yapId: fromBoard.yapId, assetId: fromBoard.assetId, inSec: fromBoard.inSec, outSec: fromBoard.outSec,
+        yapId: normWantId, assetId: fromBoard.assetId, inSec: fromBoard.inSec, outSec: fromBoard.outSec,
         hookLine: fromBoard.hookLine, corePoint: fromBoard.corePoint,
         internalTrimRangesSec: fromBoard.internalTrimRangesSec, windContaminated: fromBoard.windContaminated,
       }
     : null;
   if (!resolvedYap) {
     for (const a of Object.values(idx.assets)) {
-      const yc = a.yapCandidates.find((c) => c.yapId === wantId);
-      if (yc) { resolvedYap = yc; break; }
+      const yc = a.yapCandidates.find((c) => normalizeYapIdAlias(c.yapId) === normWantId);
+      if (yc) {
+        resolvedYap = { ...yc, yapId: normWantId };
+        break;
+      }
+    }
+  }
+  if (!resolvedYap) {
+    const mined = mineYaps(idx).find((y) => normalizeYapIdAlias(y.yapId) === normWantId);
+    if (mined) {
+      resolvedYap = {
+        yapId: normWantId, assetId: mined.assetId, inSec: mined.inSec, outSec: mined.outSec,
+        hookLine: mined.hookLine, corePoint: mined.corePoint,
+        internalTrimRangesSec: mined.internalTrimRangesSec, windContaminated: mined.windContaminated,
+      };
     }
   }
   if (!resolvedYap) throw new Error(`Yap ${wantId || "(missing)"} not found.`);
@@ -345,9 +376,8 @@ export async function upsertYapProposalProject(params: {
   const target = resolveProposalPaths({ dir: params.dir, domain: params.domain, kind: "yap", yapId: resolvedYap.yapId });
   const existing = await projectStore.getProject(target.projectId);
   if (existing && hasUserTimelineOrFinishWork(existing)) {
-    const bumped = ProjectDocumentSchema.parse({ ...structuredClone(existing), revision: existing.revision + 1 });
-    const saved = await projectStore.upsertProjectDocument(bumped, { actor: "agent", summary: `Re-opened ${bumped.meta.title}` });
-    return { project: saved.project, projectJsonPath: saved.projectJsonPath, editDir: target.editDir, groupOutRoot: target.groupOutRoot, hookLine: resolvedYap.hookLine };
+    const projectJsonPath = (await projectStore.resolveProjectPath(target.projectId)) ?? target.projectJsonPath;
+    return { project: existing, projectJsonPath, editDir: target.editDir, groupOutRoot: target.groupOutRoot, hookLine: resolvedYap.hookLine };
   }
 
   const cloned: DayClipIndex = structuredClone(idx);
@@ -365,6 +395,10 @@ export async function upsertYapProposalProject(params: {
   comp.project.subtitleStyle.yPercent = 68;
   if (existing) carryForwardFinishMeta(existing, comp.project);
   const parsed = ProjectDocumentSchema.parse(comp.project);
+  if (existing && normalizeDocForIdempotency(existing) === normalizeDocForIdempotency(parsed)) {
+    const projectJsonPath = (await projectStore.resolveProjectPath(target.projectId)) ?? target.projectJsonPath;
+    return { project: existing, projectJsonPath, editDir: target.editDir, groupOutRoot: target.groupOutRoot, hookLine: resolvedYap.hookLine };
+  }
   const saved = await projectStore.upsertProjectDocument(parsed, {
     actor: "agent",
     summary: existing ? `Synced ${parsed.meta.title}` : `Created ${parsed.meta.title}`,
@@ -406,9 +440,8 @@ export async function upsertStoryProposalProject(params: {
 
   const existing = await projectStore.getProject(target.projectId);
   if (existing && !params.rawVoPath && hasUserTimelineOrFinishWork(existing)) {
-    const bumped = ProjectDocumentSchema.parse({ ...structuredClone(existing), revision: existing.revision + 1 });
-    const saved = await projectStore.upsertProjectDocument(bumped, { actor: "agent", summary: `Re-opened ${bumped.meta.title}` });
-    return { project: saved.project, projectJsonPath: saved.projectJsonPath, editDir: target.editDir, title: saved.project.meta.title };
+    const projectJsonPath = (await projectStore.resolveProjectPath(target.projectId)) ?? target.projectJsonPath;
+    return { project: existing, projectJsonPath, editDir: target.editDir, title: existing.meta.title };
   }
 
   const broll = Object.values(idx.assets)
@@ -504,6 +537,10 @@ export async function upsertStoryProposalProject(params: {
 
   if (existing) carryForwardFinishMeta(existing, doc);
   const parsed = ProjectDocumentSchema.parse(doc);
+  if (existing && !params.rawVoPath && normalizeDocForIdempotency(existing) === normalizeDocForIdempotency(parsed)) {
+    const projectJsonPath = (await projectStore.resolveProjectPath(target.projectId)) ?? target.projectJsonPath;
+    return { project: existing, projectJsonPath, editDir: target.editDir, title: existing.meta.title };
+  }
   const saved = await projectStore.upsertProjectDocument(parsed, {
     actor: "agent",
     summary: existing ? `Synced ${parsed.meta.title}` : `Created ${parsed.meta.title}`,

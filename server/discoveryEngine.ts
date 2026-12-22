@@ -4,7 +4,12 @@ import { spawn } from "node:child_process";
 import type { CleanShot, DayClipIndex, IndexedAsset } from "../shared/clipIndexSchema";
 import type { DayAudit, TokenLedger } from "../shared/dayAuditSchema";
 import type { ContentDomain } from "../shared/proposalId";
-import { ReferenceCardSchema, type ReferenceCard } from "../shared/refSchema";
+import {
+  ReferenceCardSchema,
+  type AudioContract,
+  type ReferenceCard,
+  type ReferenceHumanSpec,
+} from "../shared/refSchema";
 import type { ProjectDocument } from "../shared/schema";
 import { runEphemeralAgent } from "./agentRunner";
 import { readDailiesManifest, readDayAudit, readDayMemory, readHandoffReport, readTokenLedger, writeDayAudit } from "./dayAuditStore";
@@ -42,6 +47,10 @@ export interface DiscoveredRefMatch {
   physicsCompatible?: boolean; aiReason?: string;
   letterboxAspect: number; hasIntroTextHold: boolean; defaultHookText: string;
   pacingSummary: string; sampleThumbs: Array<{ path: string; sec: number; mediaType?: "video_clip" | "still_photo" }>; slots: MatchedRefSlot[];
+  audioContract?: AudioContract;
+  refAudioLufs?: number;
+  humanSpec?: ReferenceHumanSpec;
+  audioContractNote?: string;
   linkedProjectId?: string;
   linkedRevision?: number;
 }
@@ -182,14 +191,35 @@ export function isScenicEligible(asset: IndexedAsset, shot: CleanShot): boolean 
   return true;
 }
 
+function parseHardDisqualifiers(spec?: ReferenceHumanSpec): {
+  noStills: boolean;
+  noWalking: boolean;
+  noPan: boolean;
+  noHumanFace: boolean;
+} {
+  const txt = `${spec?.hardDisqualifiers ?? ""}`.toLowerCase();
+  if (!txt.trim()) return { noStills: false, noWalking: false, noPan: false, noHumanFace: false };
+  return {
+    noStills: /\b(no|avoid|never|ban)\b[^.;,\n]{0,24}\b(still|stills|photo|photos)\b/.test(txt),
+    noWalking: /\b(no|avoid|never|ban)\b[^.;,\n]{0,24}\b(walk|walking|pov_walk|forward_walk)\b/.test(txt),
+    noPan: /\b(no|avoid|never|ban)\b[^.;,\n]{0,24}\b(pan|panning|tilt|handheld pan)\b/.test(txt),
+    noHumanFace: /\b(no|avoid|never|ban)\b[^.;,\n]{0,24}\b(selfie|selfies|face|faces|talking)\b/.test(txt),
+  };
+}
+
 function scoreAndMatchReference(idx: DayClipIndex, ref: ReferenceCard): DiscoveredRefMatch {
   const cuts = ref.telemetry.cuts;
+  const disq = parseHardDisqualifiers(ref.humanSpec);
   const pool: Array<{ asset: IndexedAsset; shot: CleanShot; availSec: number; isStill: boolean }> = [];
   for (const asset of Object.values(idx.assets)) {
     if (!fs.existsSync(asset.proxyPath)) continue;
     for (const shot of asset.cleanShots) {
       if (!isScenicEligible(asset, shot)) continue;
       const still = isStillAsset(asset, shot);
+      if (disq.noStills && still) continue;
+      if (disq.noWalking && (shot.motionClass === "forward_walk" || shot.isWalkingShot || shot.atomRole === "forward_walk_glide")) continue;
+      if (disq.noPan && (shot.motionClass === "pan_left" || shot.motionClass === "pan_right" || shot.motionClass === "tilt_up_reveal" || shot.atomRole === "mid_pan_glide")) continue;
+      if (disq.noHumanFace && (shot.hasTalkingFace || shot.atomRole === "silent_human_reaction")) continue;
       const avail = still ? 3.5 : Math.min(shot.cleanOutSec, asset.durationSec) - shot.cleanInSec;
       if (avail >= 0.16) pool.push({ asset, shot, availSec: avail, isStill: still });
     }
@@ -273,6 +303,18 @@ function scoreAndMatchReference(idx: DayClipIndex, ref: ReferenceCard): Discover
     : cov >= 0.98 && fitScore >= 76 ? "STRONG_FIT" : cov >= 0.9 && fitScore >= 58 ? "GOOD_FIT" : "LOW_FIT";
 
   const hasIntroHold = (cuts[0]?.shotDurSec ?? 0) >= 3.2;
+  const refLufs = typeof ref.telemetry.audio?.integratedLufs === "number" ? ref.telemetry.audio.integratedLufs : undefined;
+  const effectiveContract: AudioContract | undefined =
+    ref.audioContract ?? (refLufs !== undefined && refLufs <= -32 ? "platform_native_audio" : undefined);
+  const audioContractNote =
+    effectiveContract === "platform_native_audio"
+      ? "Platform-native audio contract: screen-recorded ref audio omitted from A3_MUSIC (dual-stem trending export enabled)."
+      : effectiveContract === "clean_local_track"
+        ? "Clean local track contract: attach a verified local track on A3_MUSIC (ref video audio omitted)."
+        : effectiveContract === "voice_plus_bed"
+          ? "Voice + bed contract: ref bed attenuated to -18 dB under voice."
+          : undefined;
+
   return {
     refId: ref.refId, title: ref.title, refVideoPath: ref.files.excerptProxyPath,
     rotation: ref.telemetry.rotation ?? 0, letterboxAspect: Number((ref.telemetry as any).letterboxAspect ?? 0), hasIntroTextHold: hasIntroHold, defaultHookText: hasIntroHold ? "Pyrenees|feels like a|dream" : "", durationSec: Number(totalDur.toFixed(1)),
@@ -281,10 +323,18 @@ function scoreAndMatchReference(idx: DayClipIndex, ref: ReferenceCard): Discover
     pacingSummary: `${totalDur.toFixed(1)}s · ${cuts.length} cuts (${(totalDur / Math.max(1, cuts.length)).toFixed(2)}s avg${micro > 3 ? ` · ${micro} micro-cuts` : ""})`,
     sampleThumbs: matched.slice(0, 4).map((m) => ({ path: m.proxyPath, sec: m.mediaType === "still_photo" ? 0 : Number((m.sourceInSec + m.durationSec * 0.5).toFixed(2)), mediaType: m.mediaType })),
     slots: matched,
+    ...(effectiveContract ? { audioContract: effectiveContract } : {}),
+    ...(refLufs !== undefined ? { refAudioLufs: refLufs } : {}),
+    ...(ref.humanSpec ? { humanSpec: ref.humanSpec } : {}),
+    ...(audioContractNote ? { audioContractNote } : {}),
   };
 }
 
-function mineYaps(idx: DayClipIndex): DiscoveredYap[] {
+export function normalizeYapIdAlias(yapId: string): string {
+  return yapId.replace(/_y(\d{2})$/, "_yap_$1");
+}
+
+export function mineYaps(idx: DayClipIndex): DiscoveredYap[] {
   const out: DiscoveredYap[] = [];
   for (const asset of Object.values(idx.assets)) {
     if (!fs.existsSync(asset.proxyPath)) continue;
@@ -474,24 +524,38 @@ export function discoverDay(dir: string, opts?: { skipProjectOverlay?: boolean }
 
   let minedYaps = mineYaps(idx);
   if (dayAudit?.rankedYaps?.length) {
-    const yapMap = new Map(dayAudit.rankedYaps.map((y) => [y.yapId, y]));
+    const yapMap = new Map(dayAudit.rankedYaps.map((y) => [normalizeYapIdAlias(y.yapId), y]));
     for (const r of dayAudit.rankedYaps) {
       const a = idx.assets[r.assetId];
       const { inSec, outSec } = r;
       if (!a || inSec == null || outSec == null || outSec <= inSec || outSec > a.durationSec) continue;
-      const candidate = a.yapCandidates.find(c => c.yapId === r.yapId);
+      const normId = normalizeYapIdAlias(r.yapId);
+      const candidate =
+        a.yapCandidates.find((c) => normalizeYapIdAlias(c.yapId) === normId) ??
+        minedYaps.find((y) => normalizeYapIdAlias(y.yapId) === normId);
       if (!candidate) continue;
       const duration = Number((outSec - inSec).toFixed(2));
-      minedYaps = minedYaps.filter(y => y.yapId !== r.yapId);
+      minedYaps = minedYaps.filter((y) => normalizeYapIdAlias(y.yapId) !== normId);
       minedYaps.push({
-        ...candidate, assetId: a.assetId, filename: a.filename, proxyPath: a.proxyPath, inSec, outSec,
-        rawDurationSec: duration, tightenedDurationSec: duration, cutDeadAirSec: 0, internalTrimRangesSec: [],
+        yapId: normId,
+        assetId: a.assetId,
+        filename: a.filename,
+        proxyPath: a.proxyPath,
+        inSec,
+        outSec,
+        hookLine: r.hookLine || candidate.hookLine,
+        corePoint: r.corePoint || candidate.corePoint,
+        windContaminated: candidate.windContaminated,
+        rawDurationSec: duration,
+        tightenedDurationSec: duration,
+        cutDeadAirSec: 0,
+        internalTrimRangesSec: [],
         previewWords: (a.transcriptWords ?? []).filter(w => w.end > inSec && w.start < outSec)
           .map(w => ({ word: w.word.trim(), removed: false })),
       });
     }
     minedYaps = minedYaps.map((y) => {
-      const r = yapMap.get(y.yapId);
+      const r = yapMap.get(normalizeYapIdAlias(y.yapId));
       if (!r) return y;
       return {
         ...y,
