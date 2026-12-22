@@ -16,6 +16,7 @@ import { PROXIES_ROOT, RAW_VIDEOS_ROOT } from "../../server/config";
 import { discoverDay, isScenicEligible, listSlotCandidates, renderDiscoveredProposal } from "../../server/discoveryEngine";
 import { appendTokenLedgerEntry, readTokenLedger, writeDayAudit } from "../../server/dayAuditStore";
 import type { CleanShot, IndexedAsset } from "../clipIndexSchema";
+import { CollaborativeLensSchema, EditorCraftReadSchema, computeWhySavedHash } from "../refSchema";
 import { ClipGradeSchema, createDefaultClipGrade, createEmptyProject } from "../schema";
 import { applyStudioOps } from "../ops";
 
@@ -790,5 +791,29 @@ describe("Phase 2 DayAudit contract, token ledger & no-silent-Codex guard", () =
     const tsDefault = computeRefSlotsHash("ref-test", [{ slotIndex: 0, assetId: "IMG_1", sourceInSec: 1, sourceOutSec: 2 }]);
     const tsOne = computeRefSlotsHash("ref-test", [{ slotIndex: 0, assetId: "IMG_1", sourceInSec: 1, sourceOutSec: 2, playbackRate: 1.0 }]);
     expect(tsDefault).toBe(tsOne);
+  });
+
+  it("2-Pass Reference Lens: parses editorCraftRead + collaborativeLens and detects whySavedHash staleness", () => {
+    const whyV1 = "Still tripod, tiny 5-10% human looking at a vast vista; seated overlooks work great.";
+    const whyV2 = "Still tripod, tiny 5-10% human looking at a vast vista; dusk light preferred.";
+    const craft = EditorCraftReadSchema.parse({
+      summary: "Six locked-off tripod holds synced to lyric phrases.",
+      cameraPhysics: "Zero handheld movement.",
+      framingAndScale: "Wide mountain landscape, 5-10% human scale.",
+      literalElements: "Person draped face-down over foreground boulders.",
+    });
+    const lens = CollaborativeLensSchema.parse({
+      targetSentiment: "Slow contemplative awe with tiny motionless human scale.",
+      keepFromCraft: "Locked tripod, 5-10% human scale, 1.8-2.5s lyric holds.",
+      demoteAsIncidental: "Face-down comedic pose (seated/standing calm holds substitute cleanly).",
+      whatMakesAClipServeThis: "Locked tripod vista with motionless tiny figure facing mountain.",
+      whatBreaksTheSentiment: "Handheld wobble or close-up talking face.",
+      matchMode: "visual_grammar",
+      whySavedHash: computeWhySavedHash(whyV1),
+      updatedBy: "ai",
+    });
+    expect(craft.cameraPhysics).toContain("Zero handheld");
+    expect(lens.whySavedHash).toBe(computeWhySavedHash(`  ${whyV1}  `));
+    expect(lens.whySavedHash).not.toBe(computeWhySavedHash(whyV2));
   });
 });

@@ -2,10 +2,13 @@ import fs from "node:fs";
 import path from "node:path";
 import {
   AudioContractSchema,
+  CollaborativeLensSchema,
+  EditorCraftReadSchema,
   FormatEngineSchema,
   ReferenceCardSchema,
   ReferenceHumanSpecSchema,
   RefSlotSpecSchema,
+  computeWhySavedHash,
   type ReferenceCard,
 } from "../../shared/refSchema";
 import { IG_REFS_ROOT, REFERENCES_ROOT } from "../config";
@@ -320,6 +323,32 @@ export async function handleReferenceRoutes(ctx: RouteContext): Promise<boolean>
             : {}),
         ...(body.humanSpec && typeof body.humanSpec === "object"
           ? { humanSpec: ReferenceHumanSpecSchema.parse(body.humanSpec) }
+          : {}),
+        ...(body.editorCraftRead && typeof body.editorCraftRead === "object"
+          ? {
+              editorCraftRead: EditorCraftReadSchema.parse({
+                ...(body.editorCraftRead as Record<string, unknown>),
+                analyzedAt: (body.editorCraftRead as Record<string, unknown>).analyzedAt || new Date().toISOString(),
+              }),
+            }
+          : {}),
+        ...(body.collaborativeLens && typeof body.collaborativeLens === "object"
+          ? {
+              collaborativeLens: CollaborativeLensSchema.parse({
+                ...(body.collaborativeLens as Record<string, unknown>),
+                whySavedHash:
+                  (body.collaborativeLens as Record<string, unknown>).whySavedHash ||
+                  computeWhySavedHash(
+                    String(
+                      (body.humanSpec as Record<string, unknown> | undefined)?.whySaved ??
+                        (prev.humanSpec as Record<string, unknown> | undefined)?.whySaved ??
+                        prev.humanNote ??
+                        ""
+                    )
+                  ),
+                updatedAt: new Date().toISOString(),
+              }),
+            }
           : {}),
         ...(Array.isArray(body.slotSpecs)
           ? { slotSpecs: body.slotSpecs.map((s) => RefSlotSpecSchema.parse(s)) }

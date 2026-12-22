@@ -7,6 +7,8 @@ import type { ContentDomain } from "../shared/proposalId";
 import {
   ReferenceCardSchema,
   type AudioContract,
+  type CollaborativeLens,
+  type EditorCraftRead,
   type ReferenceCard,
   type ReferenceHumanSpec,
   type RefSlotSpec,
@@ -73,6 +75,8 @@ export interface DiscoveredRefMatch {
   audioContract?: AudioContract;
   refAudioLufs?: number;
   humanSpec?: ReferenceHumanSpec;
+  editorCraftRead?: EditorCraftRead;
+  collaborativeLens?: CollaborativeLens;
   slotSpecs?: RefSlotSpec[];
   audioContractNote?: string;
   linkedProjectId?: string;
@@ -360,6 +364,8 @@ function scoreAndMatchReference(idx: DayClipIndex, ref: ReferenceCard): Discover
     ...(effectiveContract ? { audioContract: effectiveContract } : {}),
     ...(refLufs !== undefined ? { refAudioLufs: refLufs } : {}),
     ...(ref.humanSpec ? { humanSpec: ref.humanSpec } : {}),
+    ...(ref.editorCraftRead ? { editorCraftRead: ref.editorCraftRead } : {}),
+    ...(ref.collaborativeLens ? { collaborativeLens: ref.collaborativeLens } : {}),
     ...(ref.slotSpecs?.length ? { slotSpecs: ref.slotSpecs } : {}),
     ...(audioContractNote ? { audioContractNote } : {}),
   };

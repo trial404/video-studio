@@ -76,6 +76,44 @@ export const ReferenceHumanSpecSchema = z.object({
 });
 export type ReferenceHumanSpec = z.infer<typeof ReferenceHumanSpecSchema>;
 
+export const EditorCraftReadSchema = z.object({
+  summary: z.string().default(""),
+  cameraPhysics: z.string().default(""),
+  framingAndScale: z.string().default(""),
+  subjectBehavior: z.string().default(""),
+  pacingAndTransitions: z.string().default(""),
+  lightingAndMood: z.string().default(""),
+  audioAndTextCurve: z.string().default(""),
+  literalElements: z.string().default(""),
+  analyzedAt: z.string().optional(),
+  analyzedBy: z.string().optional(),
+});
+export type EditorCraftRead = z.infer<typeof EditorCraftReadSchema>;
+
+export const CollaborativeLensSchema = z.object({
+  targetSentiment: z.string().default(""),
+  keepFromCraft: z.string().default(""),
+  demoteAsIncidental: z.string().default(""),
+  whatMakesAClipServeThis: z.string().default(""),
+  whatBreaksTheSentiment: z.string().default(""),
+  matchMode: MatchModeSchema.optional(),
+  basis: z.enum(["reconciled", "visual_only_no_human_note"]).default("reconciled"),
+  whySavedHash: z.string().optional(),
+  updatedBy: z.enum(["ai", "human"]).default("ai"),
+  updatedAt: z.string().optional(),
+});
+export type CollaborativeLens = z.infer<typeof CollaborativeLensSchema>;
+
+export function computeWhySavedHash(whySaved: string): string {
+  const norm = String(whySaved || "").trim().replace(/\s+/g, " ");
+  let h = 0x811c9dc5;
+  for (let i = 0; i < norm.length; i++) {
+    h ^= norm.charCodeAt(i) & 0xff;
+    h = Math.imul(h, 0x01000193) >>> 0;
+  }
+  return h.toString(16).padStart(8, "0");
+}
+
 export const RefSlotSpecSchema = z.object({
   slotIndex: z.number().int().nonnegative(),
   visualIntent: z.string().default(""),
@@ -100,6 +138,8 @@ export const ReferenceCardSchema = z.object({
   formatEngine: FormatEngineSchema.optional(),
   audioContract: AudioContractSchema.optional(),
   humanSpec: ReferenceHumanSpecSchema.optional(),
+  editorCraftRead: EditorCraftReadSchema.optional(),
+  collaborativeLens: CollaborativeLensSchema.optional(),
   slotSpecs: z.array(RefSlotSpecSchema).optional(),
   transcript: z.string().optional(),
   inSec: z.number().nonnegative(),
