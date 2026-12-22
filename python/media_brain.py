@@ -180,7 +180,8 @@ def sync_day_index_to_brain(
             stage_b_default = 1 if doc.get("stageBCommitted") else 0
             for aid, asset in assets_map.items():
                 asset_key = f"{day_str}::{aid}"
-                prev_vetted, prev_rejected = prev_flags.get(asset_key, (stage_b_default, 0))
+                prev_vetted, prev_rejected = prev_flags.get(asset_key, (0, 0))
+                vetted = 1 if (prev_vetted or stage_b_default) else 0
                 words = asset.get("transcriptWords") or []
                 transcript_text = " ".join(str(w.get("word") or "").strip() for w in words).strip()
                 asset_mtype = str(asset.get("mediaType") or "video_clip")
@@ -201,7 +202,7 @@ def sync_day_index_to_brain(
                         str(asset.get("filename") or Path(proxy_path).name),
                         proxy_path, asset_mtype, duration_sec, source_fps,
                         str(asset.get("confidenceFlag") or ""),
-                        transcript_text, prev_vetted, prev_rejected, now_iso,
+                        transcript_text, vetted, prev_rejected, now_iso,
                     ),
                 )
 
@@ -243,7 +244,7 @@ def sync_day_index_to_brain(
                             float(sh.get("focalY") if sh.get("focalY") is not None else 0.45),
                             str(sh.get("topThirdBrightness") or "medium"),
                             desc, json.dumps(kws), str(sh.get("gridPath") or ""),
-                            prev_vetted, prev_rejected,
+                            vetted, prev_rejected,
                         ),
                     )
                     conn.execute(
