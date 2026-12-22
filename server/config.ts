@@ -47,6 +47,10 @@ function envPath(key: string, fallback: string): string {
 export const MEDIA_ROOT = envPath("VIDEO_STUDIO_MEDIA_ROOT", "~/video-studio-media");
 export const PROXIES_ROOT = envPath("VIDEO_STUDIO_PROXIES_ROOT", path.join(MEDIA_ROOT, "proxies"));
 export const REFERENCES_ROOT = envPath("VIDEO_STUDIO_REFS_ROOT", path.join(MEDIA_ROOT, "references"));
+export const IG_REFS_ROOT = envPath(
+  "VIDEO_STUDIO_IG_REFS_ROOT",
+  path.join(MEDIA_ROOT, "video", "instagram references")
+);
 export const RAW_VOLUME_ROOT = envPath("VIDEO_STUDIO_RAW_VOLUME", "/Volumes/EXTERNAL_SSD");
 export const RAW_VIDEOS_ROOT = envPath("VIDEO_STUDIO_RAW_ROOT", path.join(RAW_VOLUME_ROOT, "videos"));
 export const SOUND_BANK_ROOT = envPath(

@@ -1,5 +1,6 @@
 import { handleDiscoveryRoutes } from "./routes/discoveryRoutes";
 import { handleFinishSubRoutes, handleWgpuStaticRoutes } from "./routes/finishRoutes";
+import { handleReferenceRoutes } from "./routes/referenceRoutes";
 import { readJsonBody, sendJson } from "./routes/httpUtils";
 import fs from "node:fs";
 import http, { type IncomingMessage, type ServerResponse } from "node:http";
@@ -975,65 +976,8 @@ async function router(req: IncomingMessage, res: ServerResponse): Promise<void> 
       }
     }
 
-    // Reference Vault
-    if (method === "GET" && pathname === "/api/references") {
-      const tag = url.searchParams.get("tag") || undefined;
-      const query = url.searchParams.get("query") || undefined;
-      const result = await executeStudioTool(
-        "studio_list_references",
-        { tag, query },
-        { store: projectStore }
-      );
-      sendJson(res, 200, result);
-      return;
-    }
-
-    const refDetailMatch = /^\/api\/references\/([^/]+)$/.exec(pathname);
-    if (method === "GET" && refDetailMatch && refDetailMatch[1] !== "ingest") {
-      const refId = decodeURIComponent(refDetailMatch[1]);
-      const result = await executeStudioTool(
-        "studio_get_reference_detail",
-        { refId },
-        { store: projectStore }
-      );
-      sendJson(res, 200, result);
-      return;
-    }
-
-    if (method === "POST" && pathname === "/api/references/ingest") {
-      const body = await readJsonBody<Record<string, unknown>>(req);
-      let sourcePath = body.sourcePath as string | undefined;
-
-      // Optional base64 file upload into media/video/references/raw/
-      if (!sourcePath && typeof body.fileBase64 === "string" && typeof body.filename === "string") {
-        const rawDir = path.join(REFERENCES_ROOT, "raw");
-        await fs.promises.mkdir(rawDir, { recursive: true });
-        const safeName = path.basename(body.filename).replace(/[^a-zA-Z0-9._-]/g, "_");
-        sourcePath = path.join(rawDir, safeName);
-        await fs.promises.writeFile(sourcePath, Buffer.from(body.fileBase64, "base64"));
-      }
-
-      if (!sourcePath) {
-        sendJson(res, 400, { error: "sourcePath (or fileBase64 + filename) is required" });
-        return;
-      }
-
-      const result = await runPythonJob({
-        script: "ref_analyzer.py",
-        subcommand: "analyze",
-        args: {
-          sourcePath,
-          title: body.title,
-          creator: body.creator,
-          tags: body.tags,
-          humanNote: body.humanNote,
-          inSec: body.inSec,
-          outSec: body.outSec,
-          refId: body.refId,
-        },
-        jobType: "ref-analyze",
-      });
-      sendJson(res, 200, { ok: true, result });
+    // Reference Vault routes (list, detail, ingest, inbox, editable taste spec)
+    if (await handleReferenceRoutes({ req, res, method, url, pathname })) {
       return;
     }
 

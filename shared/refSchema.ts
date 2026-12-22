@@ -41,12 +41,48 @@ export const PacingCurveSchema = z.enum([
 ]);
 export type PacingCurve = z.infer<typeof PacingCurveSchema>;
 
+export const FormatEngineSchema = z.enum([
+  "F1_scale_stillness",
+  "F2_art_of_noticing",
+  "F3_photo_dump",
+  "F4_carefree_vibe",
+  "F5_fast_recap",
+  "F6_tension_story",
+  "yap_example",
+  "craft_study",
+]);
+export type FormatEngine = z.infer<typeof FormatEngineSchema>;
+
+export const AudioContractSchema = z.enum([
+  "clean_direct_ref_audio",
+  "platform_native_audio",
+  "clean_local_track",
+  "voice_plus_bed",
+]);
+export type AudioContract = z.infer<typeof AudioContractSchema>;
+
+export const ReferenceHumanSpecSchema = z.object({
+  whySaved: z.string().default(""),
+  unifyingLaw: z.string().default(""),
+  allowableSubstitutions: z.string().default(""),
+  hardDisqualifiers: z.string().default(""),
+});
+export type ReferenceHumanSpec = z.infer<typeof ReferenceHumanSpecSchema>;
+
 export const ReferenceCardSchema = z.object({
   refId: z.string().min(1),
   createdAt: z.string(),
   title: z.string().min(1),
   creator: z.string().optional(),
   sourceFilename: z.string().min(1),
+  sourceKey: z.string().optional(),
+  sourceUrl: z.string().optional(),
+  domains: z.array(z.string()).optional(),
+  intents: z.array(z.string()).optional(),
+  formatEngine: FormatEngineSchema.optional(),
+  audioContract: AudioContractSchema.optional(),
+  humanSpec: ReferenceHumanSpecSchema.optional(),
+  transcript: z.string().optional(),
   inSec: z.number().nonnegative(),
   outSec: z.number().positive(),
   durationSec: z.number().positive(),
@@ -131,6 +167,10 @@ export const ReferenceIndexEntrySchema = z.object({
   createdAt: z.string(),
   title: z.string().min(1),
   creator: z.string().optional(),
+  sourceKey: z.string().optional(),
+  domains: z.array(z.string()).optional(),
+  formatEngine: FormatEngineSchema.optional(),
+  audioContract: AudioContractSchema.optional(),
   durationSec: z.number().positive(),
   tags: z.array(ReferenceTagSchema),
   editMode: EditModeSchema.optional(),
