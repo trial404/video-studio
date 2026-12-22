@@ -3,7 +3,14 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
-import { DayAuditSchema, TokenLedgerSchema, computeLiveQuotesHash, computeRefSlotsHash } from "../dayAuditSchema";
+import {
+  DayAuditSchema,
+  TokenLedgerSchema,
+  computeLiveQuotesHash,
+  computeRefSlotsHash,
+  findDuplicateStoryTheme,
+  lintSpokenVoScript,
+} from "../dayAuditSchema";
 import { runEphemeralAgent } from "../../server/agentRunner";
 import { PROXIES_ROOT, RAW_VIDEOS_ROOT } from "../../server/config";
 import { discoverDay, isScenicEligible, listSlotCandidates, renderDiscoveredProposal } from "../../server/discoveryEngine";
@@ -623,6 +630,115 @@ describe("Phase 2 DayAudit contract, token ledger & no-silent-Codex guard", () =
       expect(() => writeDayAudit(tmpDir, tweaked, { requireSlotVerification: true, recordLedger: false })).toThrow(
         /SLOT_VERIFICATION_REQUIRED/
       );
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it("Milestone 3: lintSpokenVoScript passes real Day 2/3 spoken voice, rejects AI slop, and catches duplicate shipped themes", () => {
+    const realDay2Vo =
+      "Something I've noticed as I've gotten older is how transactional life becomes after your 20s. Everything turns into a schedule or a box to check off. And early on day two, I met another solo hiker doing the Hexatrek.";
+    expect(lintSpokenVoScript(realDay2Vo)).toEqual([]);
+
+    const aiSlopVo =
+      "It's not just a mountain pass, it's a mirror for the soul — a quiet reminder that stillness costs nothing — and we keep chasing the summit.";
+    const issues = lintSpokenVoScript(aiSlopVo);
+    expect(issues.some((i) => i.includes("EM_DASH_OVERUSE"))).toBe(true);
+    expect(issues.some((i) => i.includes("AI_CONTRAST_FORMULA"))).toBe(true);
+
+    const shipped = [
+      {
+        projectId: "01-day3-camera-abstraction",
+        daySlug: "day-03-oct-07",
+        title: "Day 3 — A Photo Is Just an Abstraction",
+        summary: "College roommate who chased Instagrammable photos instead of being present.",
+        keywords: ["photo", "abstraction", "roommate", "instagram", "camera", "photography"],
+      },
+    ];
+    const dup = findDuplicateStoryTheme(
+      {
+        title: "The Instagram Photographer Trap",
+        hookHeadline: "A photo is just an abstraction of the experience.",
+        rationale: "Reminds me of my college roommate chasing Instagram photography.",
+      },
+      shipped
+    );
+    expect(dup?.theme.projectId).toBe("01-day3-camera-abstraction");
+
+    const fresh = findDuplicateStoryTheme(
+      {
+        title: "Fool's Gold in Cirque de Gavarnie",
+        hookHeadline: "I broke open rocks as a kid looking for pyrite.",
+        rationale: "Picked up flaky marcasite along the limestone switchback.",
+      },
+      shipped
+    );
+    expect(fresh).toBeNull();
+
+    // Enforce inside writeDayAudit with checkStoryQuality: true
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "vs_story_quality_"));
+    try {
+      expect(() =>
+        writeDayAudit(
+          tmpDir,
+          {
+            dayFolder: tmpDir,
+            auditedByModel: "antigravity-neon",
+            daySummary: "Test day",
+            emergentStories: [
+              {
+                conceptId: "slop_01",
+                anchorRefId: "ref-test",
+                category: "standalone_feature",
+                title: "Mountain Stillness",
+                hookHeadline: "Quiet ridge",
+                formatHint: "vo_only",
+                estimatedSec: 40,
+                draftOutlineOrScript: aiSlopVo,
+                beatSheet: [
+                  {
+                    beatIndex: 0,
+                    refBeatRole: "hook",
+                    durationSec: 4.0,
+                    mode: "vo",
+                    lineOrQuote: "Quiet ridge.",
+                    assetIds: ["IMG_0001"],
+                  },
+                ],
+              },
+            ],
+            rankedYaps: [],
+            refRecommendations: [],
+          },
+          { recordLedger: false, checkStoryQuality: true, shippedThemesOverride: shipped }
+        )
+      ).toThrow(/VO_SLOP_REJECTED/);
+
+      expect(() =>
+        writeDayAudit(
+          tmpDir,
+          {
+            dayFolder: tmpDir,
+            auditedByModel: "antigravity-neon",
+            daySummary: "Test day",
+            emergentStories: [
+              {
+                conceptId: "dup_01",
+                anchorRefId: "ref-test",
+                category: "standalone_feature",
+                title: "Camera Abstraction and Instagram Roommate",
+                hookHeadline: "A photo is just an abstraction.",
+                formatHint: "vo_only",
+                estimatedSec: 40,
+                draftOutlineOrScript: realDay2Vo,
+              },
+            ],
+            rankedYaps: [],
+            refRecommendations: [],
+          },
+          { recordLedger: false, checkStoryQuality: true, shippedThemesOverride: shipped }
+        )
+      ).toThrow(/DUPLICATE_STORY_THEME/);
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }

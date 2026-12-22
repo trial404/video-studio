@@ -48,3 +48,7 @@ External AI clients (Antigravity, Codex, Claude) see **strictly these 14 tools**
   2. `.venv/bin/python python/verify_audit_slots.py verify-speech --json-args '{"dayFolder":"...","extractWav":true,"yaps":[...],"quotes":[...]}'` -> produces `cache/audit_verify/speech_verify.jpg`, `speech_verify.json` (`quotesHash`, phoneme-clip checks), and `16kHz` `.wav` slices for listening.
 - **Visually inspect `<refId>_verify.jpg` (and `speech_verify.jpg` / `.wav`)** via `read_file` before committing; `writeDayAudit(..., { requireSlotVerification: true })` rejects missing/stale `slotsHash` or `quotesHash` with HTTP 422.
 - *(Why: `1 fps` `.mp4` reads and silent parallel media drops previously allowed unviewed timestamps, finger-over-lens cuts, and mid-word clips into `day_audit.json`.)*
+
+## Section 3 Spoken VO Provenance & Cross-Day Dedupe
+- Ground every spoken `emergentStories[*]` draft and `beatSheet` on [spoken_vo_anchors.md](./spoken_vo_anchors.md) (David's verbatim Day 2 & Day 3 steered VOs) plus locked Vault narrative transcripts (`anchorRefId`) — never written essay prose (`Writer_Voice_Model.md`).
+- `writeDayAudit` enforces `lintSpokenVoScript` (`VO_SLOP_REJECTED` on `>= 2` em-dashes or `"not just X, it's Y"` formulas) and cross-day `shippedStoryThemes` dedupe (`DUPLICATE_STORY_THEME` via `server/shippedThemes.ts`). *(Why: unanchored freeform drafts previously generated em-dash AI prose and re-pitched already-shipped Day 3 stories.)*

@@ -7,10 +7,14 @@ import {
   TokenLedgerSchema,
   computeLiveQuotesHash,
   computeRefSlotsHash,
+  findDuplicateStoryTheme,
+  lintSpokenVoScript,
   type DayAudit,
+  type ShippedStoryTheme,
   type TokenLedger,
   type TokenLedgerEntry,
 } from "../shared/dayAuditSchema";
+import { scanShippedStoryThemes } from "./shippedThemes";
 
 function atomicWriteJson(targetPath: string, data: unknown): void {
   fs.mkdirSync(path.dirname(targetPath), { recursive: true });
@@ -132,13 +136,38 @@ export function appendTokenLedgerEntry(
 export function writeDayAudit(
   dir: string,
   rawAudit: unknown,
-  opts?: { recordLedger?: boolean; requireSlotVerification?: boolean }
+  opts?: {
+    recordLedger?: boolean;
+    requireSlotVerification?: boolean;
+    checkStoryQuality?: boolean;
+    shippedThemesOverride?: ShippedStoryTheme[];
+  }
 ): { audit: DayAudit; ledger: TokenLedger } {
   const parsed = DayAuditSchema.parse({
     ...(rawAudit as Record<string, unknown>),
     dayFolder: dir,
     auditedAt: (rawAudit as Record<string, unknown>)?.auditedAt || new Date().toISOString(),
   });
+
+  if (opts?.requireSlotVerification === true || opts?.checkStoryQuality === true) {
+    const shippedThemes = opts?.shippedThemesOverride ?? scanShippedStoryThemes({ excludeDayDir: dir });
+    for (const st of parsed.emergentStories) {
+      if (st.formatHint !== "music_visual" && (st.draftOutlineOrScript || "").trim().length >= 40) {
+        const voIssues = lintSpokenVoScript(st.draftOutlineOrScript);
+        if (voIssues.length > 0) {
+          throw new Error(
+            `VO_SLOP_REJECTED: Story "${st.conceptId}" failed spoken-VO quality check (${voIssues.join("; ")}). Ground spoken drafts on agent-docs/spoken_vo_anchors.md (Day 2 & Day 3 steered VOs) with 0 em-dashes and zero AI contrast aphorisms.`
+          );
+        }
+      }
+      const dup = findDuplicateStoryTheme(st, shippedThemes);
+      if (dup) {
+        throw new Error(
+          `DUPLICATE_STORY_THEME: Story "${st.conceptId}" ("${st.title}") overlaps already-shipped theme "${dup.theme.title}" (${dup.theme.daySlug}/${dup.theme.projectId}) on [${dup.matchedKeywords.join(", ")}]. Pitch a fresh angle for this day.`
+        );
+      }
+    }
+  }
 
   if (opts?.requireSlotVerification === true) {
     const verifyDir = path.join(dir, "cache", "audit_verify");

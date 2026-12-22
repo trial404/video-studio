@@ -25,6 +25,25 @@ export const TokenLedgerSchema = z.object({
 });
 export type TokenLedger = z.infer<typeof TokenLedgerSchema>;
 
+export const StoryBeatSchema = z.object({
+  beatIndex: z.number().int().nonnegative(),
+  refBeatRole: z.string().min(1),
+  durationSec: z.number().positive(),
+  mode: z.enum(["vo", "live_punchline", "silent_hold"]),
+  lineOrQuote: z.string().min(1),
+  assetIds: z.array(z.string().min(1)).default([]),
+});
+export type StoryBeat = z.infer<typeof StoryBeatSchema>;
+
+export const ShippedStoryThemeSchema = z.object({
+  projectId: z.string().min(1),
+  daySlug: z.string().min(1),
+  title: z.string().min(1),
+  summary: z.string().default(""),
+  keywords: z.array(z.string()).default([]),
+});
+export type ShippedStoryTheme = z.infer<typeof ShippedStoryThemeSchema>;
+
 export const EmergentStoryConceptSchema = z.object({
   conceptId: z.string().min(1),
   anchorRefId: z.string().trim().min(1).optional(),
@@ -42,6 +61,7 @@ export const EmergentStoryConceptSchema = z.object({
   estimatedSec: z.number().positive(),
   rationale: z.string().default(""),
   draftOutlineOrScript: z.string().default(""),
+  beatSheet: z.array(StoryBeatSchema).optional(),
   userFeedback: z.string().optional(),
   sourceAssetIds: z.array(z.string()).default([]),
   livePunchlineQuotes: z
@@ -159,6 +179,89 @@ export function computeLiveQuotesHash(
     .map((q) => `${q.storyId}:${q.assetId}:${Math.round(q.inSec * 1000)}:${Math.round(q.outSec * 1000)}`)
     .join(";");
   return fnv1aHex(`quotes|${body}`);
+}
+
+const AI_SLOP_CONTRAST_RE =
+  /\b(?:it(?:'s| is)\s+not\s+(?:just\s+|about\s+)?[^.!?\n]{3,60},\s*it(?:'s| is)\s+(?:about\s+)?|not\s+just\s+[^.!?\n]{3,50},\s*(?:but|it(?:'s| is))\s+|wasn't\s+about\s+[^.!?\n]{3,50},\s*it\s+was\s+about\s+)/gi;
+
+/**
+ * Deterministic spoken-VO linter calibrated against David's Day 2 & Day 3 steered VOs
+ * (0 false positives on real spoken transcripts; catches em-dash essay prose & AI aphorisms).
+ */
+export function lintSpokenVoScript(scriptText: string): string[] {
+  const text = (scriptText || "").trim();
+  if (text.length < 40) return [];
+  const issues: string[] = [];
+
+  const emDashes = (text.match(/—|\s--\s/g) ?? []).length;
+  if (emDashes >= 2) {
+    issues.push(`EM_DASH_OVERUSE (${emDashes} em-dashes; keep spoken VO conversational with 0 em-dashes)`);
+  }
+
+  const contrastHits = text.match(AI_SLOP_CONTRAST_RE) ?? [];
+  if (contrastHits[0]) {
+    issues.push(`AI_CONTRAST_FORMULA ("${contrastHits[0].trim().slice(0, 64)}...")`);
+  }
+
+  const sentences = text
+    .split(/(?<=[.!?])\s+|\n+/)
+    .map((s) => s.trim())
+    .filter((s) => s.length > 0 && !s.startsWith("["));
+  for (const s of sentences) {
+    const wc = s.split(/\s+/).filter(Boolean).length;
+    if (wc > 48) {
+      issues.push(`OVERLONG_SPOKEN_SENTENCE (${wc} words; break up into natural spoken breath phrases)`);
+      break;
+    }
+  }
+  return issues;
+}
+
+const THEME_STOPWORDS = new Set([
+  "the", "and", "for", "that", "this", "with", "from", "into", "over", "after", "about",
+  "your", "have", "just", "when", "what", "where", "there", "their", "they", "been", "were",
+  "day", "oct", "hrp", "edit", "video", "reel", "story", "recap", "draft", "tight", "refresh",
+  "voiceover", "live", "trail", "cut", "scratch", "visual", "pyrenees", "mountain", "mountains",
+  "hike", "hiking", "trip", "walk", "walking", "morning", "valley", "ridge", "weather", "rain",
+]);
+
+function themeTokens(text: string): Set<string> {
+  return new Set(
+    text
+      .toLowerCase()
+      .replace(/[^a-z0-9\s]+/g, " ")
+      .split(/\s+/)
+      .filter((w) => w.length >= 4 && !THEME_STOPWORDS.has(w) && !/^\d+$/.test(w))
+  );
+}
+
+/**
+ * Checks whether a proposed emergent story duplicates an already-shipped theme from another day
+ * (e.g. re-pitching Day 3's "camera abstraction / Instagram photographer" concept on Day 9).
+ */
+export function findDuplicateStoryTheme(
+  story: { title: string; hookHeadline: string; rationale?: string; draftOutlineOrScript?: string },
+  shippedThemes: ShippedStoryTheme[]
+): { theme: ShippedStoryTheme; matchedKeywords: string[] } | null {
+  if (!shippedThemes.length) return null;
+  const candidateTokens = themeTokens(
+    `${story.title} ${story.hookHeadline} ${story.rationale ?? ""} ${(story.draftOutlineOrScript ?? "").slice(0, 320)}`
+  );
+  if (candidateTokens.size < 2) return null;
+
+  for (const theme of shippedThemes) {
+    const themeTitleTokens = themeTokens(theme.title);
+    const allThemeTokens = new Set([...themeTitleTokens, ...theme.keywords.filter((k) => !THEME_STOPWORDS.has(k))]);
+    const matched = [...allThemeTokens].filter((t) => candidateTokens.has(t));
+    const titleMatched = [...themeTitleTokens].filter((t) => candidateTokens.has(t));
+    if (
+      (themeTitleTokens.size >= 2 && titleMatched.length >= 2 && titleMatched.length / themeTitleTokens.size >= 0.6) ||
+      matched.length >= 4
+    ) {
+      return { theme, matchedKeywords: matched };
+    }
+  }
+  return null;
 }
 
 export const DayAuditSchema = z.object({

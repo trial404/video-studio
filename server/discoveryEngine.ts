@@ -2,7 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { spawn } from "node:child_process";
 import type { CleanShot, DayClipIndex, IndexedAsset } from "../shared/clipIndexSchema";
-import type { DayAudit, TokenLedger } from "../shared/dayAuditSchema";
+import type { DayAudit, ShippedStoryTheme, TokenLedger } from "../shared/dayAuditSchema";
 import type { ContentDomain } from "../shared/proposalId";
 import {
   ReferenceCardSchema,
@@ -24,6 +24,7 @@ import {
   upsertYapProposalProject,
 } from "./proposalSyncService";
 import { runPythonJob } from "./pythonBridge";
+import { scanShippedStoryThemes } from "./shippedThemes";
 import { buildRenderStages, renderProjectVideo } from "./remotionRenderer";
 
 export interface MatchedRefSlot {
@@ -93,6 +94,7 @@ export interface DayDiscoveryBoard {
   handoffReport: Record<string, unknown> | null;
   dayAudit: DayAudit | null;
   dayMemory: string;
+  shippedStoryThemes: ShippedStoryTheme[];
   chronologicalStrip: Array<{ assetId: string; filename: string; thumbPath: string; sec: number; label: string }>;
   tokenLedger: TokenLedger;
   dailiesManifest: Record<string, unknown> | null;
@@ -402,6 +404,7 @@ export function discoverDay(dir: string, opts?: { skipProjectOverlay?: boolean }
   const handoffReport = readHandoffReport(dir);
   const dayAudit = readDayAudit(dir);
   const dayMemory = readDayMemory(dir);
+  const shippedStoryThemes = scanShippedStoryThemes({ excludeDayDir: dir });
   const tokenLedger = readTokenLedger(dir);
   const dailiesManifest = readDailiesManifest(dir);
   const emptyStats: AtomStatsSummary = {
@@ -412,7 +415,7 @@ export function discoverDay(dir: string, opts?: { skipProjectOverlay?: boolean }
     return {
       dayFolder: dir, dayName, indexed: false, stageBCommitted: false, rawClipCount, stillCount: 0,
       cleanSubShotCount: 0, talkingClipCount: 0, transcriptSummary: "", layer1Warnings: [],
-      handoffReport, dayAudit, dayMemory, chronologicalStrip: [], tokenLedger, dailiesManifest, atomStats: emptyStats,
+      handoffReport, dayAudit, dayMemory, shippedStoryThemes, chronologicalStrip: [], tokenLedger, dailiesManifest, atomStats: emptyStats,
       referenceMatches: [], minedYaps: [], storyPackages: [],
     };
   }
@@ -669,7 +672,7 @@ export function discoverDay(dir: string, opts?: { skipProjectOverlay?: boolean }
   const board: DayDiscoveryBoard = {
     dayFolder: dir, dayName, indexed: true, stageBCommitted: Boolean(idx.stageBCommitted || dayAudit),
     rawClipCount, stillCount, cleanSubShotCount, talkingClipCount, transcriptSummary, layer1Warnings,
-    handoffReport, dayAudit, dayMemory, chronologicalStrip, tokenLedger, dailiesManifest, atomStats,
+    handoffReport, dayAudit, dayMemory, shippedStoryThemes, chronologicalStrip, tokenLedger, dailiesManifest, atomStats,
     referenceMatches, minedYaps, storyPackages,
   };
   if (!opts?.skipProjectOverlay) {
