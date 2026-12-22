@@ -34,7 +34,7 @@ Every subsystem communicates **only** through explicit versioned contracts in `s
 └────────────────────────────────────┬────────────────────────────────────┘
                                      ▼
 ┌─────────────────────────────────────────────────────────────────────────┐
-│ 5. RENDER & FINISH ENGINE  (Native ORICO 1080p · Apple Silicon)         │
+│ 5. RENDER & FINISH ENGINE  (Native Raw 1080p · Apple Silicon)           │
 │    python/fast_renderer.py · optical_film.py · audio_engine.py          │
 │    server/finishService.ts · python/otio_export.py                      │
 │    ──outputs──▶ Final 1080x1920 Master MP4 / Picture-Lock / FCPXML      │
@@ -55,7 +55,7 @@ You **never** need to paste the entire repo to get help on one subsystem:
 Chrome is strictly a lightweight control surface (timeline DOM, CSS preview, color sliders). **100% of compute-heavy hardware work runs natively outside Chrome** on Apple Silicon:
 - **Apple Neural Engine (ANE):** `python/vision_face_detect.swift`
 - **Apple Silicon Metal / GPU:** `mlx_whisper`, PyTorch MPS (`mask_engine.py`, `optical_film.py`), FFmpeg `h264_videotoolbox`
-- **Direct SSD I/O:** Node `server/mediaServer.ts` (HTTP 206 byte-range) + Python direct reads from `/Volumes/ORICO/`
+- **Direct Drive I/O:** Node `server/mediaServer.ts` (HTTP 206 byte-range) + Python direct reads from `VIDEO_STUDIO_RAW_ROOT` (WDBlack 1tb)
 
 Installing `http://127.0.0.1:8796/` as a Chrome App (PWA) gives a standalone desktop window with zero browser chrome while keeping fast React iteration and full native Apple Silicon speed.
 

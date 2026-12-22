@@ -16,7 +16,7 @@ Turn raw local proxy folders (`media/hrp-proxies/<day>`, gym clips, explainer ta
 - **Local Verification CLI:** `scripts/verify_local_pipeline.py` (`npm run verify:local`, checks `T1–T7` at 0 AI tokens)
 
 ## Input / Output Contract
-- **Input:** Local proxy directory (`540p` H.264 `.mp4` + `.jpg` stills). Never reads `/Volumes/ORICO/` during Phase 1 indexing.
+- **Input:** Local proxy directory (`540p` H.264 `.mp4` + `.jpg` stills). Never reads `VIDEO_STUDIO_RAW_VOLUME` (WDBlack 1tb) during Phase 1 indexing.
 - **Output (`<dayFolder>/cache/`):**
   - `clip_index.json` — validated against `DayClipIndexSchema`
   - `keyframes/*.jpg` — spatial keyframes per clean select atom

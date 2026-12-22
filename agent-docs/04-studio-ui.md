@@ -18,7 +18,7 @@ Provide a fast, code-split 3-Tab linear editing workflow (`1. Batch Factory` →
 - **Server Control Plane:**
   - `server/index.ts` — thin HTTP server & static/SPA dispatcher
   - `server/routes/httpUtils.ts` — shared JSON body/response helpers
-  - `server/routes/finishRoutes.ts` — Tab 3 ORICO conform & preview-frame endpoints
+  - `server/routes/finishRoutes.ts` — Tab 3 raw-drive conform & preview-frame endpoints
   - `server/routes/discoveryRoutes.ts` — Batch Factory discovery, slot candidate, feedback, FCPXML export endpoints
   - `server/projectStore.ts` — atomic `project.json` + `history.json` persistence
   - `server/sseBus.ts` — live Server-Sent Events push to browser

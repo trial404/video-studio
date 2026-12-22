@@ -28,7 +28,7 @@ Keep this file **under 6 KB** (enforced by `npm run check`). Put subsystem deep 
 
 ## Non-Negotiable Engineering Invariants (Enforced by Tests & `arch-lint`)
 1. **Never grade or optical-filter proxies.** `mode !== "master"` strips `grade`, `gradeMode`, and `opticalFinish` (`resolve_proxy_safe_finishing` in `python/fast_renderer.py`).
-2. **Master exports require native ORICO originals.** `resolve_true_master_source` refuses `/hrp-proxies/` paths on `mode === "master"`, and `meta.rawDayFolder` must point to `/Volumes/ORICO/...`, never `/hrp-proxies/`.
+2. **Master exports require native full-res originals (`VIDEO_STUDIO_RAW_ROOT`, e.g. WDBlack 1tb).** `resolve_true_master_source` refuses `/hrp-proxies/` paths on `mode === "master"`, and `meta.rawDayFolder` must point under `VIDEO_STUDIO_RAW_ROOT`, never `/hrp-proxies/`. *(Why: ORICO is now a mobile drive; full-res originals live on the WDBlack drive configured in `.env`.)*
 3. **Zero silent external AI spend.** Never fall back silently to Codex or paid cloud APIs during local M1 scans (`server/agentRunner.ts` guard).
 4. **Keep the MCP surface lean (`<= 16` canonical tools).** External MCP clients only see `AI_FIRST_TOOL_NAMES` in `mcp/tools.ts`. Put batch/maintenance workflows in `scripts/`, not new MCP tools.
 5. **No one-off day scripts or snapshot dumps in repo.** Never commit `build_day*.py`, `docs/ai-studio-context/` dumps, or duplicate `.agents/skills/` trees.
@@ -49,4 +49,4 @@ Start with [ARCHITECTURE.md](./ARCHITECTURE.md) for the 1-page system map, then 
 | Reference Vault, human Reference Review specs, Audio/SFX sourcing | [agent-docs/02-reference-specs.md](./agent-docs/02-reference-specs.md) | `python/ref_analyzer.py`, `shared/refSchema.ts`, `src/workspaces/references/` |
 | AI Day Audit, shot casting, compilers, MCP tools, Phase 3 handoff | [agent-docs/03-ai-caster.md](./agent-docs/03-ai-caster.md) | `server/discoveryEngine.ts`, `server/compiler/`, `mcp/tools.ts`, `shared/dayAuditSchema.ts` |
 | 3-Tab React UI, workspace registry, Zustand store, HTTP routes | [agent-docs/04-studio-ui.md](./agent-docs/04-studio-ui.md) | `src/workspaces/`, `src/state/`, `server/routes/` |
-| Native ORICO conform, Tab 3 color/FX, `fast_renderer.py`, audio mix | [agent-docs/05-render-finish.md](./agent-docs/05-render-finish.md) | `python/fast_renderer.py`, `python/optical_film.py`, `python/audio_engine.py`, `server/finishService.ts` |
+| Native raw-drive conform, Tab 3 color/FX, `fast_renderer.py`, audio mix | [agent-docs/05-render-finish.md](./agent-docs/05-render-finish.md) | `python/fast_renderer.py`, `python/optical_film.py`, `python/audio_engine.py`, `server/finishService.ts` |
