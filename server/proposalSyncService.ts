@@ -18,6 +18,7 @@ import {
   type VideoClipItem,
 } from "../shared/schema";
 import { applyReferenceAudioContract } from "./compiler/referenceAudioHelper";
+import { attachBlankSlotAsset } from "./compiler/blankTemplateHelper";
 import { populateStoryTimeline } from "./compiler/storyProposalBuilder";
 import { compileYapTrialReels } from "./compiler/yapMinerCompiler";
 import { RAW_VIDEOS_ROOT, RAW_VOLUME_ROOT } from "./config";
@@ -125,11 +126,12 @@ export async function upsertReferenceProposalProject(params: {
   flaggedSlotIndices?: number[];
   domain?: ContentDomain;
   allowManualTemplate?: boolean;
+  blankTemplate?: boolean;
 }) {
   const { dir, board, idx } = params;
   const match = board.referenceMatches.find((r) => r.refId === params.refId);
   if (!match?.slots.length) throw new Error("Reference match not found.");
-  if (!match.aiCastReady && !params.allowManualTemplate) {
+  if (!match.aiCastReady && !params.allowManualTemplate && !params.blankTemplate) {
     throw new Error(
       `Reference "${match.title}" has no verified multimodal blueprint + AI cast yet. Blind-JS reference rendering is disabled — commit an AI cast via studio_commit_day_audit first.`
     );
@@ -161,38 +163,35 @@ export async function upsertReferenceProposalProject(params: {
 
   match.slots.forEach((s, i) => {
     const durF = Math.max(2, toF(s.durationSec));
-    const crossIdx = s.sourceDayFolder && s.sourceDayFolder !== dir ? readClipIndex(s.sourceDayFolder) : idx;
-    const idxAsset = crossIdx?.assets[s.assetId] ?? idx.assets[s.assetId];
-    const still = s.mediaType === "still_photo" || isStillMedia(s.proxyPath, idxAsset);
-    const docAssetId = namespaceCrossDayAssetId(dir, s.sourceDayFolder, s.assetId);
-    if (!doc.assets[docAssetId]) {
-      doc.assets[docAssetId] = buildMediaAsset(
-        docAssetId,
-        s.filename,
-        s.proxyPath,
-        still,
-        toF(idxAsset?.durationSec ?? s.clipDurationSec ?? s.sourceOutSec + 2)
-      );
+    const isBlankSlot = Boolean(params.blankTemplate || s.unfilled || !s.assetId);
+    let itemObj: VideoClipItem | PhotoClipItem;
+    if (isBlankSlot) {
+      const blankAssetId = attachBlankSlotAsset(doc);
+      itemObj = {
+        id: `slot_${i + 1}`, trackId: "V1_MAIN", sourceBeatId: `ref_slot_${i}`, startFrame: curF, durationInFrames: durF,
+        type: "video", assetId: blankAssetId, trimBeforeFrames: 0, playbackRate: 1, needsChange: true,
+        label: s.roleLabel ? `BLANK · ${s.roleLabel.slice(0, 34)}` : `BLANK · Slot #${i + 1}`,
+        transform: { scale: 1.0, xPct: 0, yPct: 0, focalX: 0.5, focalY: 0.45 },
+      };
+    } else {
+      const crossIdx = s.sourceDayFolder && s.sourceDayFolder !== dir ? readClipIndex(s.sourceDayFolder) : idx;
+      const idxAsset = crossIdx?.assets[s.assetId] ?? idx.assets[s.assetId];
+      const still = s.mediaType === "still_photo" || isStillMedia(s.proxyPath, idxAsset);
+      const docAssetId = namespaceCrossDayAssetId(dir, s.sourceDayFolder, s.assetId);
+      if (!doc.assets[docAssetId]) {
+        doc.assets[docAssetId] = buildMediaAsset(docAssetId, s.filename, s.proxyPath, still, toF(idxAsset?.durationSec ?? s.clipDurationSec ?? s.sourceOutSec + 2));
+      }
+      const shotMeta = (idxAsset?.cleanShots.find((cs) => cs.selectId === s.selectId) ?? {}) as { focalX?: number; focalY?: number };
+      const common = {
+        id: `slot_${i + 1}`, trackId: "V1_MAIN" as const, sourceBeatId: `ref_slot_${i}`, startFrame: curF, durationInFrames: durF,
+        transform: { scale: 1.0, xPct: 0, yPct: 0, focalX: shotMeta.focalX ?? 0.5, focalY: shotMeta.focalY ?? 0.45 },
+        ...(s.humanLocked || s.selectId.startsWith("manual_") ? { humanLocked: true } : {}),
+        ...(flaggedSet?.has(i) ? { needsChange: true } : {}),
+      };
+      itemObj = still
+        ? { ...common, type: "photo", assetId: docAssetId, ...(durF / FPS > 2.6 ? { kenBurns: { startScale: 1.0, endScale: 1.05, startXPct: 0, startYPct: 0, endXPct: 0, endYPct: 0 } } : {}) }
+        : { ...common, type: "video", assetId: docAssetId, trimBeforeFrames: toF(s.sourceInSec), playbackRate: 1 };
     }
-    const shotMeta = (idxAsset?.cleanShots.find((cs) => cs.selectId === s.selectId) ?? {}) as { focalX?: number; focalY?: number };
-    const common = {
-      id: `slot_${i + 1}`,
-      trackId: "V1_MAIN" as const,
-      sourceBeatId: `ref_slot_${i}`,
-      startFrame: curF,
-      durationInFrames: durF,
-      transform: { scale: 1.0, xPct: 0, yPct: 0, focalX: shotMeta.focalX ?? 0.5, focalY: shotMeta.focalY ?? 0.45 },
-      ...(s.humanLocked || s.selectId.startsWith("manual_") ? { humanLocked: true } : {}),
-      ...(flaggedSet?.has(i) ? { needsChange: true } : {}),
-    };
-    const itemObj: VideoClipItem | PhotoClipItem = still
-      ? {
-          ...common,
-          type: "photo",
-          assetId: docAssetId,
-          ...(durF / FPS > 2.6 ? { kenBurns: { startScale: 1.0, endScale: 1.05, startXPct: 0, startYPct: 0, endXPct: 0, endYPct: 0 } } : {}),
-        }
-      : { ...common, type: "video", assetId: docAssetId, trimBeforeFrames: toF(s.sourceInSec), playbackRate: 1 };
 
     const rawHookStr = explicitHook ? params.hookText!.trim() : match.hasIntroTextHold ? match.defaultHookText : "";
     const hkWords = rawHookStr.split("|").map((w) => w.trim()).filter(Boolean);

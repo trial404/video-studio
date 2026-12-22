@@ -188,7 +188,7 @@ export function writeDayAudit(
 
     const verifyDir = path.join(dir, "cache", "audit_verify");
     for (const rec of parsed.refRecommendations) {
-      if (!rec.recommended || !rec.slotOverrides || rec.slotOverrides.length === 0) continue;
+      if ((!rec.recommended && !rec.partialCast) || !rec.slotOverrides || rec.slotOverrides.length === 0) continue;
       const expectedHash = computeRefSlotsHash(rec.refId, rec.slotOverrides);
       const verifyPath = path.join(verifyDir, `${rec.refId}_verify.json`);
       if (!fs.existsSync(verifyPath)) {
@@ -219,6 +219,9 @@ export function writeDayAudit(
         stripPath,
         physicsPass: true,
         warningCount: Number(verifyJson.warningCount ?? 0),
+        ...(typeof verifyJson.pairedRefFrames === "boolean" ? { pairedRefFrames: verifyJson.pairedRefFrames } : {}),
+        ...(typeof rec.verification?.criticReviewed === "boolean" ? { criticReviewed: rec.verification.criticReviewed } : {}),
+        ...(typeof rec.verification?.criticSwaps === "number" ? { criticSwaps: rec.verification.criticSwaps } : {}),
       });
     }
 

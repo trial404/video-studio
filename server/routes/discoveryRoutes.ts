@@ -1,3 +1,6 @@
+import fs from "node:fs";
+import path from "node:path";
+import { DayClipIndexSchema } from "../../shared/clipIndexSchema";
 import {
   discoverDay,
   exportDiscoveredProposalToFcpxml,
@@ -11,6 +14,7 @@ import {
   updateEmergentStoryFeedback,
 } from "../discoveryEngine";
 import { readDayMemory, readTokenLedger, writeDayAudit, writeDayMemory } from "../dayAuditStore";
+import { runPythonJob } from "../pythonBridge";
 import { readJsonBody, sendJson, type RouteContext } from "./httpUtils";
 
 /** Handles Batch Factory / Day Discovery endpoints (`/api/discover-day/*`, `/api/day-proxies`). */
@@ -151,6 +155,73 @@ export async function handleDiscoveryRoutes(ctx: RouteContext): Promise<boolean>
       return true;
     }
     sendJson(res, 200, { ok: true, ledger: readTokenLedger(dir) });
+    return true;
+  }
+
+  if (method === "POST" && pathname === "/api/clip-index/note") {
+    const body = await readJsonBody<{
+      dir?: string;
+      assetId?: string;
+      selectId?: string;
+      visualTier?: "HERO" | "USABLE" | "SKIP_FILLER";
+      spatialFeel?: string;
+      description?: string;
+      humanNote?: string;
+    }>(req);
+    if (!body.dir || !body.assetId) {
+      sendJson(res, 400, { ok: false, error: "dir and assetId are required" });
+      return true;
+    }
+    const idxPath = path.join(body.dir, "cache", "clip_index.json");
+    if (!fs.existsSync(idxPath)) {
+      sendJson(res, 404, { ok: false, error: `clip_index.json not found for ${body.dir}` });
+      return true;
+    }
+    try {
+      const parsed = DayClipIndexSchema.parse(JSON.parse(fs.readFileSync(idxPath, "utf-8")));
+      const asset = parsed.assets[body.assetId];
+      if (!asset) {
+        sendJson(res, 404, { ok: false, error: `Asset ${body.assetId} not found in clip_index.json` });
+        return true;
+      }
+      const target =
+        (body.selectId ? asset.cleanShots.find((s) => s.selectId === body.selectId) : undefined) ??
+        asset.cleanShots[0];
+      if (target) {
+        if (body.visualTier) {
+          target.visualTier = body.visualTier;
+          target.cinematicScore = body.visualTier === "HERO" ? 90 : body.visualTier === "USABLE" ? 68 : 20;
+        }
+        if (typeof body.spatialFeel === "string") {
+          target.spatialFeel = (body.spatialFeel || undefined) as typeof target.spatialFeel;
+        }
+        if (typeof body.description === "string" && body.description.trim()) {
+          target.description = body.description.trim();
+        }
+        if (typeof body.humanNote === "string") {
+          target.humanNote = body.humanNote.trim() || undefined;
+        }
+      }
+      const validated = DayClipIndexSchema.parse(parsed);
+      const tmp = `${idxPath}.tmp`;
+      fs.writeFileSync(tmp, JSON.stringify(validated, null, 2), "utf-8");
+      fs.renameSync(tmp, idxPath);
+      try {
+        await runPythonJob({
+          script: "media_brain.py",
+          subcommand: "sync",
+          args: { roots: [body.dir] },
+          jobType: "search-library",
+          projectId: path.basename(body.dir),
+          suppressBroadcast: true,
+        });
+      } catch {
+        // non-fatal if SQLite brain is momentarily busy
+      }
+      sendJson(res, 200, { ok: true, assetId: body.assetId, cleanShot: target ?? null });
+    } catch (e: any) {
+      sendJson(res, 422, { ok: false, error: e?.message || String(e) });
+    }
     return true;
   }
 

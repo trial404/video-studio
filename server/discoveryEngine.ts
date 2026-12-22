@@ -9,6 +9,7 @@ import {
   type AudioContract,
   type ReferenceCard,
   type ReferenceHumanSpec,
+  type RefSlotSpec,
 } from "../shared/refSchema";
 import type { ProjectDocument } from "../shared/schema";
 import { runEphemeralAgent } from "./agentRunner";
@@ -38,6 +39,18 @@ export interface MatchedRefSlot {
   sourceInSec: number; sourceOutSec: number; score: number;
   humanLocked?: boolean;
   needsChange?: boolean;
+  unfilled?: boolean;
+  refStartSec?: number;
+  refVisualIntent?: string;
+  refMustHave?: string;
+  refRejectIf?: string;
+  whyPicked?: string;
+  whyLeftBlank?: string;
+  criticNote?: string;
+  clipDescription?: string;
+  clipSpatialFeel?: string;
+  clipVisualTier?: string;
+  clipHumanNote?: string;
 }
 export interface DiscoveredRefMatch {
   refId: string; title: string; refVideoPath: string; rotation: number;
@@ -45,12 +58,18 @@ export interface DiscoveredRefMatch {
   fitScore: number; fitBadge: "STRONG_FIT" | "GOOD_FIT" | "LOW_FIT" | "NEEDS_STAGE_B";
   stageBVerified: boolean;
   aiCastReady: boolean;
+  partialCast?: boolean;
+  filledSlots?: number;
+  blankSlots?: number;
+  criticReviewed?: boolean;
+  pairedRefFrames?: boolean;
   physicsCompatible?: boolean; aiReason?: string;
   letterboxAspect: number; hasIntroTextHold: boolean; defaultHookText: string;
   pacingSummary: string; sampleThumbs: Array<{ path: string; sec: number; mediaType?: "video_clip" | "still_photo" }>; slots: MatchedRefSlot[];
   audioContract?: AudioContract;
   refAudioLufs?: number;
   humanSpec?: ReferenceHumanSpec;
+  slotSpecs?: RefSlotSpec[];
   audioContractNote?: string;
   linkedProjectId?: string;
   linkedRevision?: number;
@@ -280,6 +299,7 @@ function scoreAndMatchReference(idx: DayClipIndex, ref: ReferenceCard): Discover
       usedSelects.add(best.shot.selectId);
       assetUsedStarts.set(best.asset.assetId, [...(assetUsedStarts.get(best.asset.assetId) ?? []), best.inSec]);
       prevAssetId = best.asset.assetId;
+      const spec = ref.slotSpecs?.find((sp) => sp.slotIndex === i);
       matched.push({
         slotIndex: i, startSec: c.relSec, durationSec: needSec, transition: c.transition ?? "hard_cut",
         selectId: best.shot.selectId, assetId: best.asset.assetId, filename: best.asset.filename,
@@ -287,6 +307,12 @@ function scoreAndMatchReference(idx: DayClipIndex, ref: ReferenceCard): Discover
         atomRole: best.shot.atomRole, motionClass: best.shot.motionClass, keyframePath: best.shot.keyframePath,
         sourceInSec: best.inSec,
         sourceOutSec: Number((best.inSec + needSec).toFixed(3)), score: Math.max(10, Math.min(100, best.score)),
+        refStartSec: c.relSec,
+        ...(spec ? { refVisualIntent: spec.visualIntent, refMustHave: spec.mustHave, refRejectIf: spec.rejectIf } : {}),
+        clipDescription: best.shot.description,
+        clipSpatialFeel: best.shot.spatialFeel,
+        clipVisualTier: best.shot.visualTier,
+        clipHumanNote: best.shot.humanNote,
       });
     }
   }
@@ -328,6 +354,7 @@ function scoreAndMatchReference(idx: DayClipIndex, ref: ReferenceCard): Discover
     ...(effectiveContract ? { audioContract: effectiveContract } : {}),
     ...(refLufs !== undefined ? { refAudioLufs: refLufs } : {}),
     ...(ref.humanSpec ? { humanSpec: ref.humanSpec } : {}),
+    ...(ref.slotSpecs?.length ? { slotSpecs: ref.slotSpecs } : {}),
     ...(audioContractNote ? { audioContractNote } : {}),
   };
 }
@@ -454,7 +481,9 @@ export function discoverDay(dir: string, opts?: { skipProjectOverlay?: boolean }
       if (!rec) return m;
       let nextSlots = m.slots;
       if (rec.slotOverrides?.length) {
-        const refCuts = refCardMap.get(m.refId)?.telemetry.cuts ?? [];
+        const refCard = refCardMap.get(m.refId);
+        const refCuts = refCard?.telemetry.cuts ?? [];
+        const specByIdx = new Map((refCard?.slotSpecs ?? []).map((sp) => [sp.slotIndex, sp]));
         const crossDayCache = new Map<string, DayClipIndex | null>();
         const getSourceIdx = (dayDir?: string): DayClipIndex | null => {
           if (!dayDir || dayDir === dir) return idx;
@@ -463,14 +492,44 @@ export function discoverDay(dir: string, opts?: { skipProjectOverlay?: boolean }
         };
         const rebuilt: MatchedRefSlot[] = [];
         for (const ov of [...rec.slotOverrides].sort((a, b) => a.slotIndex - b.slotIndex)) {
+          const cut = refCuts[ov.slotIndex];
+          const spec = specByIdx.get(ov.slotIndex);
+          const refStart = cut?.relSec ?? ov.startSec ?? 0;
+          const durSec = ov.durationSec ?? cut?.shotDurSec ?? Math.max(0.5, (ov.sourceOutSec ?? 0) - (ov.sourceInSec ?? 0));
+          const startSec = ov.startSec ?? cut?.relSec ?? (rebuilt.length ? rebuilt[rebuilt.length - 1].startSec + rebuilt[rebuilt.length - 1].durationSec : 0);
+          if (ov.unfilled || !ov.assetId) {
+            rebuilt.push({
+              slotIndex: ov.slotIndex,
+              startSec: Number(startSec.toFixed(3)),
+              durationSec: Number(durSec.toFixed(3)),
+              transition: cut?.transition ?? "hard_cut",
+              selectId: "",
+              assetId: "",
+              filename: "BLANK SLOT",
+              proxyPath: "",
+              sourceDayFolder: dir,
+              mediaType: "video_clip",
+              roleLabel: ov.roleLabel || spec?.visualIntent,
+              reason: ov.whyLeftBlank || ov.reason,
+              whyLeftBlank: ov.whyLeftBlank || ov.reason,
+              criticNote: ov.criticNote,
+              refStartSec: Number(refStart.toFixed(3)),
+              refVisualIntent: spec?.visualIntent,
+              refMustHave: spec?.mustHave,
+              refRejectIf: spec?.rejectIf,
+              sourceInSec: 0,
+              sourceOutSec: 0,
+              score: 0,
+              unfilled: true,
+              needsChange: true,
+            });
+            continue;
+          }
           const srcIdx = getSourceIdx(ov.sourceDayFolder);
           const a = srcIdx?.assets[ov.assetId] ?? idx.assets[ov.assetId];
           const resolvedProxy = (ov.proxyPath && fs.existsSync(ov.proxyPath)) ? ov.proxyPath : a?.proxyPath;
           if (!resolvedProxy || !fs.existsSync(resolvedProxy)) continue;
-          const sh = a?.cleanShots.find((cs) => cs.selectId === ov.selectId);
-          const cut = refCuts[ov.slotIndex];
-          const durSec = ov.durationSec ?? cut?.shotDurSec ?? Math.max(0.5, ov.sourceOutSec - ov.sourceInSec);
-          const startSec = ov.startSec ?? cut?.relSec ?? (rebuilt.length ? rebuilt[rebuilt.length - 1].startSec + rebuilt[rebuilt.length - 1].durationSec : 0);
+          const sh = a?.cleanShots.find((cs) => cs.selectId === ov.selectId) ?? a?.cleanShots[0];
           const still = a ? isStillAsset(a, sh) : IMAGE_RE.test(resolvedProxy);
           rebuilt.push({
             slotIndex: ov.slotIndex,
@@ -487,8 +546,18 @@ export function discoverDay(dir: string, opts?: { skipProjectOverlay?: boolean }
             atomRole: sh?.atomRole,
             motionClass: sh?.motionClass,
             keyframePath: sh?.keyframePath,
-            roleLabel: ov.roleLabel,
-            reason: ov.reason,
+            roleLabel: ov.roleLabel || spec?.visualIntent,
+            reason: ov.whyPicked || ov.reason,
+            whyPicked: ov.whyPicked || ov.reason,
+            criticNote: ov.criticNote,
+            refStartSec: Number(refStart.toFixed(3)),
+            refVisualIntent: spec?.visualIntent,
+            refMustHave: spec?.mustHave,
+            refRejectIf: spec?.rejectIf,
+            clipDescription: sh?.description,
+            clipSpatialFeel: sh?.spatialFeel,
+            clipVisualTier: sh?.visualTier,
+            clipHumanNote: sh?.humanNote,
             sourceInSec: Number(ov.sourceInSec.toFixed(3)),
             sourceOutSec: Number(ov.sourceOutSec.toFixed(3)),
             score: 96,
@@ -496,18 +565,26 @@ export function discoverDay(dir: string, opts?: { skipProjectOverlay?: boolean }
         }
         if (rebuilt.length > 0) nextSlots = rebuilt;
       }
-      const aiCastReady = Boolean(rec.recommended && rec.physicsCompatible && (rec.slotOverrides?.length ?? 0) > 0 && nextSlots.length > 0);
-      const uniqueCount = new Set(nextSlots.map((s) => s.assetId)).size;
+      const filledCount = nextSlots.filter((s) => !s.unfilled && Boolean(s.assetId)).length;
+      const blankCount = nextSlots.length - filledCount;
+      const isPartial = Boolean(rec.partialCast || (blankCount > 0 && filledCount > 0));
+      const aiCastReady = Boolean((rec.recommended || isPartial) && rec.physicsCompatible && (rec.slotOverrides?.length ?? 0) > 0 && filledCount > 0);
+      const uniqueCount = new Set(nextSlots.filter((s) => !s.unfilled && s.assetId).map((s) => s.assetId)).size;
       const totalDur = rec.overrideDurationSec ?? Number(nextSlots.reduce((s, x) => s + x.durationSec, 0).toFixed(1));
       return {
         ...m,
         slots: nextSlots,
-        matchedSlots: nextSlots.length,
+        matchedSlots: filledCount,
         totalSlots: rec.slotOverrides?.length ? nextSlots.length : m.totalSlots,
+        filledSlots: filledCount,
+        blankSlots: blankCount,
+        partialCast: isPartial,
+        criticReviewed: rec.verification?.criticReviewed,
+        pairedRefFrames: rec.verification?.pairedRefFrames,
         uniqueAssetsUsed: uniqueCount,
         durationSec: totalDur,
         letterboxAspect: rec.overrideLetterboxAspect ?? m.letterboxAspect,
-        sampleThumbs: nextSlots.slice(0, 4).map((s) => ({
+        sampleThumbs: nextSlots.filter((s) => !s.unfilled && s.proxyPath).slice(0, 4).map((s) => ({
           path: s.keyframePath || s.proxyPath,
           sec: s.keyframePath || s.mediaType === "still_photo" ? 0 : Number((s.sourceInSec + s.durationSec * 0.5).toFixed(2)),
           mediaType: s.mediaType,
@@ -517,7 +594,7 @@ export function discoverDay(dir: string, opts?: { skipProjectOverlay?: boolean }
         aiCastReady,
         physicsCompatible: rec.physicsCompatible,
         aiReason: rec.reason,
-        fitBadge: !rec.physicsCompatible || !rec.recommended
+        fitBadge: !rec.physicsCompatible || (!rec.recommended && !isPartial)
           ? "LOW_FIT"
           : rec.fitScore >= 76 ? "STRONG_FIT" : "GOOD_FIT",
       };
@@ -794,6 +871,12 @@ export interface SlotCandidateItem {
   keyframePath?: string;
   hasTalkingFace?: boolean;
   reason?: string;
+  visualTier?: "HERO" | "USABLE" | "SKIP_FILLER";
+  spatialFeel?: string;
+  description?: string;
+  humanNote?: string;
+  keywords?: string[];
+  discardZones?: Array<{ startSec: number; endSec: number; reason: string; detail?: string }>;
   sourceTag: "ai_alternate" | "motion_match" | "proxy_library";
   alreadyUsedInReel: boolean;
 }
@@ -1058,7 +1141,7 @@ export async function openDiscoveredProposalInEditor(body: {
   dir: string; kind: "reference" | "yap" | "vo_scratch" | "live_story" | "emergent_story" | "vo_recorded";
   refId?: string; yapId?: string; storyId?: string; scriptText?: string; title?: string;
   framingMode?: "auto_ref" | "cinema_5_4" | "cinema_4_3" | "full_9_16";
-  hookText?: string; flaggedSlotIndices?: number[]; domain?: ContentDomain; allowManualTemplate?: boolean;
+  hookText?: string; flaggedSlotIndices?: number[]; domain?: ContentDomain; allowManualTemplate?: boolean; blankTemplate?: boolean;
 }) {
   const board = discoverDay(body.dir, { skipProjectOverlay: true });
   if (!board.indexed) throw new Error("Index this folder first.");
@@ -1067,7 +1150,7 @@ export async function openDiscoveredProposalInEditor(body: {
     ? await upsertReferenceProposalProject({
         dir: body.dir, board, idx, refId: body.refId, framingMode: body.framingMode,
         hookText: body.hookText, flaggedSlotIndices: body.flaggedSlotIndices, domain: body.domain,
-        allowManualTemplate: body.allowManualTemplate,
+        allowManualTemplate: body.allowManualTemplate, blankTemplate: body.blankTemplate,
       })
     : body.kind === "yap"
       ? await upsertYapProposalProject({ dir: body.dir, yapId: body.yapId, board, idx, domain: body.domain })
@@ -1105,6 +1188,17 @@ export function listDayProxies(dayDir: string): SlotCandidateItem[] {
         motionClass: best?.motionClass,
         keyframePath: best?.keyframePath,
         hasTalkingFace: Boolean(a.confidenceFlag === "CONFIRMED_TALKING_CLIP" || (a.transcriptWords?.length ?? 0) >= 15),
+        visualTier: best?.visualTier,
+        spatialFeel: best?.spatialFeel,
+        description: best?.description,
+        humanNote: best?.humanNote,
+        keywords: best?.keywords,
+        discardZones: (a.quarantinedZones ?? []).map((q) => ({
+          startSec: q.startSec,
+          endSec: q.endSec,
+          reason: q.reason,
+          detail: q.detail,
+        })),
         sourceTag: "proxy_library",
         alreadyUsedInReel: false,
       });

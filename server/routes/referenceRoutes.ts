@@ -5,6 +5,7 @@ import {
   FormatEngineSchema,
   ReferenceCardSchema,
   ReferenceHumanSpecSchema,
+  RefSlotSpecSchema,
   type ReferenceCard,
 } from "../../shared/refSchema";
 import { IG_REFS_ROOT, REFERENCES_ROOT } from "../config";
@@ -320,10 +321,52 @@ export async function handleReferenceRoutes(ctx: RouteContext): Promise<boolean>
         ...(body.humanSpec && typeof body.humanSpec === "object"
           ? { humanSpec: ReferenceHumanSpecSchema.parse(body.humanSpec) }
           : {}),
+        ...(Array.isArray(body.slotSpecs)
+          ? { slotSpecs: body.slotSpecs.map((s) => RefSlotSpecSchema.parse(s)) }
+          : {}),
       });
       atomicWriteJson(cardPath, next);
       syncIndexEntry(refId, next);
       sendJson(res, 200, { ok: true, card: next });
+    } catch (e: any) {
+      sendJson(res, 422, { ok: false, error: e?.message || String(e) });
+    }
+    return true;
+  }
+
+  const slotSpecMatch = /^\/api\/references\/([^/]+)\/slot-spec$/.exec(pathname);
+  if (method === "POST" && slotSpecMatch) {
+    const refId = decodeURIComponent(slotSpecMatch[1]);
+    if (!/^[a-zA-Z0-9_-]+$/.test(refId)) {
+      sendJson(res, 400, { ok: false, error: "Invalid refId" });
+      return true;
+    }
+    const cardPath = path.join(REFERENCES_ROOT, "cards", refId, "ref.json");
+    if (!fs.existsSync(cardPath)) {
+      sendJson(res, 404, { ok: false, error: `Reference ${refId} not found` });
+      return true;
+    }
+    try {
+      const body = await readJsonBody<Record<string, unknown>>(req);
+      const prev = ReferenceCardSchema.parse(JSON.parse(fs.readFileSync(cardPath, "utf-8")));
+      const map = new Map((prev.slotSpecs ?? []).map((s) => [s.slotIndex, s]));
+      const incoming = Array.isArray(body.slotSpecs) ? body.slotSpecs : [body];
+      const nowIso = new Date().toISOString();
+      for (const item of incoming) {
+        const parsed = RefSlotSpecSchema.parse({
+          ...(item as Record<string, unknown>),
+          updatedBy: (item as Record<string, unknown>)?.updatedBy ?? "human",
+          updatedAt: nowIso,
+        });
+        map.set(parsed.slotIndex, parsed);
+      }
+      const next = ReferenceCardSchema.parse({
+        ...prev,
+        slotSpecs: Array.from(map.values()).sort((a, b) => a.slotIndex - b.slotIndex),
+      });
+      atomicWriteJson(cardPath, next);
+      syncIndexEntry(refId, next);
+      sendJson(res, 200, { ok: true, card: next, slotSpecs: next.slotSpecs ?? [] });
     } catch (e: any) {
       sendJson(res, 422, { ok: false, error: e?.message || String(e) });
     }

@@ -856,16 +856,15 @@ describe("Spec #02 — Deterministic Proposal Identity, Tab 1/2/3 Sync & Effects
       openDiscoveredProposalInEditor({ dir: dayDir, kind: "reference", refId })
     ).rejects.toThrow(/Blind-JS reference rendering is disabled/i);
 
-    // With allowManualTemplate: true + flaggedSlotIndices (Blank Slots), opens cleanly with all slots flagged
+    // With blankTemplate: true, opens truly empty timing + music with __blank_slot__ video placeholders (zero blind-JS clip guesses)
     const opened = await openDiscoveredProposalInEditor({
       dir: dayDir,
       kind: "reference",
       refId,
-      allowManualTemplate: true,
-      flaggedSlotIndices: [0, 1],
+      blankTemplate: true,
     });
     const v1 = opened.project.tracks.find((t) => t.id === "V1_MAIN")!;
     expect(v1.items.length).toBe(2);
-    expect(v1.items.every((it) => Boolean(it.needsChange))).toBe(true);
+    expect(v1.items.every((it) => Boolean(it.needsChange) && it.type === "video" && it.assetId === "__blank_slot__")).toBe(true);
   });
 });
