@@ -1,4 +1,5 @@
 import { Blueprint, turnStyle } from "./Blueprint";
+import { ReferenceLensPanel } from "./ReferenceLensPanel";
 import React, { useEffect, useRef, useState } from "react";
 import { Pin, Activity, Film, Volume2, Sparkles, Clock } from "lucide-react";
 import type { AudioContract, FormatEngine, ReferenceCard, RefSlotSpec } from "@shared/refSchema";
@@ -355,6 +356,17 @@ export const CraftCardDetail: React.FC<{ card: ReferenceCard }> = ({ card }) => 
                 </details>
               )}
             </div>
+
+            <ReferenceLensPanel
+              refId={card.refId}
+              whySaved={whySaved}
+              editorCraftRead={card.editorCraftRead}
+              collaborativeLens={card.collaborativeLens}
+              onSaved={async () => {
+                await refreshReferences();
+                await loadReferenceDetail(card.refId);
+              }}
+            />
 
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 font-mono">
               <div className="bg-studio-bg border border-studio-border rounded p-2">

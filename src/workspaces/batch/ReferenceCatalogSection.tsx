@@ -20,6 +20,12 @@ export interface CatalogTemplateRef {
     allowableSubstitutions?: string;
     hardDisqualifiers?: string;
   };
+  collaborativeLens?: {
+    targetSentiment?: string;
+    keepFromCraft?: string;
+    demoteAsIncidental?: string;
+    matchMode?: string;
+  };
   slots: Array<{ slotIndex: number }>;
 }
 
@@ -65,6 +71,8 @@ export function ReferenceCatalogSection({
           r.aiReason ?? "",
           r.humanSpec?.unifyingLaw ?? "",
           r.humanSpec?.whySaved ?? "",
+          r.collaborativeLens?.targetSentiment ?? "",
+          r.collaborativeLens?.keepFromCraft ?? "",
         ]
           .join(" ")
           .toLowerCase();
@@ -170,11 +178,18 @@ export function ReferenceCatalogSection({
                           <div className="font-semibold text-xs text-white truncate" title={r.title}>
                             {r.title}
                           </div>
-                          {hasContext && (
-                            <span className="shrink-0 px-1.5 py-0.5 rounded bg-violet-500/20 border border-violet-400/40 text-violet-200 text-[9px] font-bold">
-                              My Notes
-                            </span>
-                          )}
+                          <div className="flex items-center gap-1 shrink-0">
+                            {r.collaborativeLens?.targetSentiment && (
+                              <span className="px-1.5 py-0.5 rounded bg-fuchsia-500/20 border border-fuchsia-400/40 text-fuchsia-200 text-[9px] font-bold">
+                                2-Pass Lens
+                              </span>
+                            )}
+                            {hasContext && (
+                              <span className="px-1.5 py-0.5 rounded bg-violet-500/20 border border-violet-400/40 text-violet-200 text-[9px] font-bold">
+                                My Notes
+                              </span>
+                            )}
+                          </div>
                         </div>
                         <div className="text-[10px] text-slate-400">
                           {r.pacingSummary}
@@ -183,6 +198,10 @@ export function ReferenceCatalogSection({
                         {r.aiReason ? (
                           <div className="text-[10px] text-amber-300/90 line-clamp-2" title={r.aiReason}>
                             AI note: {r.aiReason}
+                          </div>
+                        ) : r.collaborativeLens?.targetSentiment ? (
+                          <div className="text-[10px] text-fuchsia-200/85 line-clamp-2" title={r.collaborativeLens.targetSentiment}>
+                            Lens: {r.collaborativeLens.targetSentiment}
                           </div>
                         ) : r.humanSpec?.unifyingLaw ? (
                           <div className="text-[10px] text-slate-400 line-clamp-2" title={r.humanSpec.unifyingLaw}>
