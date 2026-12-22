@@ -10,7 +10,7 @@ import cv2
 import numpy as np
 
 from clip_heuristics import classify_ground_or_junk_shot, frame_visual_metrics
-from common import build_cli_parser, emit_error, emit_result, parse_json_args
+from common import REFERENCE_VAULT_DIR, build_cli_parser, emit_error, emit_result, parse_json_args
 
 TILE_W, TILE_H, BANNER_H = 216, 384, 34
 
@@ -30,7 +30,9 @@ def fnv1a_hex(canonical: str) -> str:
 def compute_ref_slots_hash(ref_id: str, slots: List[Dict[str, Any]]) -> str:
     ordered = sorted(slots, key=lambda s: int(s["slotIndex"]))
     body = ";".join(
-        f"{int(s['slotIndex'])}:{s['assetId']}:{_round_ms(s['sourceInSec'])}:{_round_ms(s['sourceOutSec'])}"
+        f"{int(s['slotIndex'])}:BLANK:0:0"
+        if s.get("unfilled") or not str(s.get("assetId") or "").strip()
+        else f"{int(s['slotIndex'])}:{s['assetId']}:{_round_ms(s.get('sourceInSec') or 0.0)}:{_round_ms(s.get('sourceOutSec') or 0.0)}"
         for s in ordered
     )
     return fnv1a_hex(f"{ref_id}|{body}")
@@ -53,14 +55,17 @@ def _load_clip_index(day_folder: Path, cache: Dict[str, Dict[str, Any]]) -> Dict
     return cache[key]
 
 
-def _sample_timestamps(in_s: float, out_s: float) -> List[float]:
+def _sample_timestamps(in_s: float, out_s: float, count: int = 6) -> List[float]:
     span = max(0.04, out_s - in_s)
     eps, edge = min(0.02, span * 0.05), min(0.20, span * 0.18)
-    raw = [in_s + eps, in_s + edge, in_s + span * 0.35, in_s + span * 0.65, out_s - edge, out_s - eps]
+    if count == 4:
+        raw = [in_s + eps, in_s + span * 0.34, in_s + span * 0.67, out_s - eps]
+    else:
+        raw = [in_s + eps, in_s + edge, in_s + span * 0.35, in_s + span * 0.65, out_s - edge, out_s - eps]
     return [round(min(out_s, max(in_s, t)), 3) for t in raw]
 
 
-def _fit_tile(frame: Optional[np.ndarray], ts: float) -> np.ndarray:
+def _fit_tile(frame: Optional[np.ndarray], ts: float, label_prefix: str = "t=", border_bgr: Optional[tuple] = None) -> np.ndarray:
     tile = np.zeros((TILE_H, TILE_W, 3), dtype=np.uint8)
     if frame is None or frame.size == 0:
         cv2.putText(tile, "MISSING", (40, TILE_H // 2), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (80, 80, 255), 2)
@@ -70,17 +75,67 @@ def _fit_tile(frame: Optional[np.ndarray], ts: float) -> np.ndarray:
         nw, nh = max(1, int(round(fw * scale))), max(1, int(round(fh * scale)))
         y0, x0 = (TILE_H - nh) // 2, (TILE_W - nw) // 2
         tile[y0 : y0 + nh, x0 : x0 + nw] = cv2.resize(frame, (nw, nh), interpolation=cv2.INTER_AREA)
+    if border_bgr is not None:
+        cv2.rectangle(tile, (0, 0), (TILE_W - 1, TILE_H - 1), border_bgr, 3)
     cv2.rectangle(tile, (0, TILE_H - 22), (TILE_W, TILE_H), (15, 15, 18), -1)
-    cv2.putText(tile, f"t={ts:05.2f}s", (8, TILE_H - 6), cv2.FONT_HERSHEY_SIMPLEX, 0.48, (240, 240, 240), 1, cv2.LINE_AA)
+    cv2.putText(tile, f"{label_prefix}{ts:05.2f}s", (8, TILE_H - 6), cv2.FONT_HERSHEY_SIMPLEX, 0.45, (240, 240, 240), 1, cv2.LINE_AA)
     return tile
 
 
-def _render_row(banner_text: str, status: str, tiles: List[np.ndarray]) -> np.ndarray:
+def _blank_tile(text: str, sub: str = "") -> np.ndarray:
+    tile = np.full((TILE_H, TILE_W, 3), (26, 22, 34), dtype=np.uint8)
+    cv2.rectangle(tile, (2, 2), (TILE_W - 3, TILE_H - 3), (95, 72, 180), 2)
+    cv2.putText(tile, text[:18], (16, TILE_H // 2 - 12), cv2.FONT_HERSHEY_SIMPLEX, 0.56, (180, 170, 255), 2, cv2.LINE_AA)
+    if sub:
+        cv2.putText(tile, sub[:26], (12, TILE_H // 2 + 16), cv2.FONT_HERSHEY_SIMPLEX, 0.38, (190, 190, 205), 1, cv2.LINE_AA)
+    return tile
+
+
+def _load_ref_context(ref_id: str) -> Dict[str, Any]:
+    card_dir = REFERENCE_VAULT_DIR / "cards" / ref_id
+    ref_json = card_dir / "ref.json"
+    if not ref_json.is_file():
+        return {}
+    try:
+        card = json.loads(ref_json.read_text(encoding="utf-8"))
+        ex = Path(str((card.get("files") or {}).get("excerptProxyPath") or (card_dir / "excerpt_proxy.mp4")))
+        if not ex.is_file():
+            ex = card_dir / "excerpt_proxy.mp4"
+        return {
+            "card": card,
+            "videoPath": ex if ex.is_file() else None,
+            "cuts": list((card.get("telemetry") or {}).get("cuts") or []),
+            "slotSpecs": {int(s["slotIndex"]): s for s in (card.get("slotSpecs") or []) if "slotIndex" in s},
+            "rotation": int((card.get("telemetry") or {}).get("rotation") or 0),
+        }
+    except Exception:
+        return {}
+
+
+def _rotate_frame(fr: Optional[np.ndarray], rot: int) -> Optional[np.ndarray]:
+    if fr is None or not rot:
+        return fr
+    if rot == 90:
+        return cv2.rotate(fr, cv2.ROTATE_90_CLOCKWISE)
+    if rot == 180:
+        return cv2.rotate(fr, cv2.ROTATE_180)
+    if rot == 270:
+        return cv2.rotate(fr, cv2.ROTATE_90_COUNTERCLOCKWISE)
+    return fr
+
+
+def _render_row(banner_text: str, status: str, tiles: List[np.ndarray], split_after: int = 0) -> np.ndarray:
     row = np.zeros((BANNER_H + TILE_H, TILE_W * 6, 3), dtype=np.uint8)
-    row[:BANNER_H, :] = (28, 92, 42) if status == "PASS" else ((24, 118, 178) if status == "WARN" else (32, 32, 165))
-    cv2.putText(row, banner_text[:138], (10, 22), cv2.FONT_HERSHEY_SIMPLEX, 0.52, (255, 255, 255), 1, cv2.LINE_AA)
+    row[:BANNER_H, :] = (
+        (28, 92, 42) if status == "PASS"
+        else ((78, 56, 128) if status == "BLANK" else ((24, 118, 178) if status == "WARN" else (32, 32, 165)))
+    )
+    cv2.putText(row, banner_text[:156], (10, 22), cv2.FONT_HERSHEY_SIMPLEX, 0.46, (255, 255, 255), 1, cv2.LINE_AA)
     for i, t in enumerate(tiles[:6]):
         row[BANNER_H:, i * TILE_W : (i + 1) * TILE_W] = t
+    if 0 < split_after < 6:
+        x = split_after * TILE_W
+        cv2.line(row, (x, BANNER_H), (x, BANNER_H + TILE_H), (0, 196, 255), 4)
     return row
 
 
@@ -138,17 +193,54 @@ def verify_ref_slots(day_folder: Path, ref_id: str, slots: List[Dict[str, Any]],
     reports: List[Dict[str, Any]] = []
     rows: List[np.ndarray] = []
 
+    ref_ctx = _load_ref_context(ref_id)
+    ref_cap = cv2.VideoCapture(str(ref_ctx["videoPath"])) if ref_ctx.get("videoPath") else None
+    ref_fps = float(ref_cap.get(cv2.CAP_PROP_FPS) or 30.0) if ref_cap is not None and ref_cap.isOpened() else 30.0
+    paired_ref = bool(ref_cap is not None and ref_cap.isOpened() and ref_ctx.get("cuts"))
+
     for sl in ordered:
-        sidx, aid = int(sl["slotIndex"]), str(sl["assetId"])
-        in_s, out_s = float(sl["sourceInSec"]), float(sl["sourceOutSec"])
-        req_dur = float(sl.get("durationSec") or (out_s - in_s))
-        role_lbl, exp_motion = str(sl.get("roleLabel") or ""), str(sl.get("expectedMotion") or "")
+        sidx = int(sl["slotIndex"])
+        is_blank = bool(sl.get("unfilled")) or not str(sl.get("assetId") or "").strip()
+        aid = "" if is_blank else str(sl["assetId"])
+        in_s = 0.0 if is_blank else float(sl.get("sourceInSec") or 0.0)
+        out_s = 0.0 if is_blank else float(sl.get("sourceOutSec") or 0.0)
+        req_dur = float(sl.get("durationSec") or (out_s - in_s) or 1.0)
+        ref_spec = (ref_ctx.get("slotSpecs") or {}).get(sidx) or {}
+        role_lbl = str(sl.get("roleLabel") or ref_spec.get("visualIntent") or "")
+        exp_motion = str(sl.get("expectedMotion") or "")
+
+        ref_tiles: List[np.ndarray] = []
+        if paired_ref and ref_cap is not None:
+            cuts = ref_ctx["cuts"]
+            rcut = cuts[sidx] if 0 <= sidx < len(cuts) else None
+            if rcut is not None:
+                r0 = float(rcut.get("relSec") or 0.0)
+                rdur = max(0.08, float(rcut.get("shotDurSec") or req_dur))
+                rtimes = [round(r0 + min(0.15, rdur * 0.2), 3), round(r0 + rdur * 0.6, 3)]
+                rframes = [_rotate_frame(fr, ref_ctx.get("rotation", 0)) for fr in _read_frames_at(ref_cap, ref_fps, rtimes)]
+                ref_tiles = [_fit_tile(fr, ts, label_prefix="REF ", border_bgr=(215, 130, 255)) for fr, ts in zip(rframes, rtimes)]
+            else:
+                ref_tiles = [_blank_tile("REF N/A"), _blank_tile("REF N/A")]
+
+        cand_count = 4 if paired_ref else 6
+        errors, warnings, flow_stats, max_occ = [], [], {}, 0.0
+
+        if is_blank:
+            why_blank = str(sl.get("whyLeftBlank") or sl.get("reason") or "Needs manual/cross-day fill")
+            cand_tiles = [_blank_tile("BLANK SLOT", why_blank if k == 0 else "") for k in range(cand_count)]
+            banner = f"Slot #{sidx} | BLANK | {role_lbl[:55] or 'slot'} | {why_blank[:55]}"
+            rows.append(_render_row(banner, "BLANK", ref_tiles + cand_tiles, split_after=2 if paired_ref else 0))
+            reports.append({
+                "slotIndex": sidx, "assetId": "", "unfilled": True, "sourceInSec": 0.0, "sourceOutSec": 0.0,
+                "status": "BLANK", "errors": [], "warnings": [], "flow": {}, "maxCornerOcclusion": 0.0,
+            })
+            continue
+
         src_day = Path(str(sl.get("sourceDayFolder") or day_folder))
         asset = (_load_clip_index(src_day, idx_cache).get("assets") or {}).get(aid) or {}
         proxy_p = Path(str(sl.get("proxyPath") or asset.get("proxyPath") or (src_day / f"{aid}.mp4")))
-        errors, warnings, flow_stats, max_occ = [], [], {}, 0.0
-        times = _sample_timestamps(in_s, max(in_s + 0.04, out_s))
-        frames: List[Optional[np.ndarray]] = [None] * 6
+        times = _sample_timestamps(in_s, max(in_s + 0.04, out_s), count=cand_count)
+        frames: List[Optional[np.ndarray]] = [None] * cand_count
 
         if not proxy_p.is_file():
             errors.append("MISSING_PROXY")
@@ -196,13 +288,17 @@ def verify_ref_slots(day_folder: Path, ref_id: str, slots: List[Dict[str, Any]],
                 warnings.append(f"WARN_CORNER_CHECK(occ={max_occ:.2f})")
 
         status = "FAIL" if errors else ("WARN" if warnings else "PASS")
-        banner = f"Slot #{sidx} | {aid} {in_s:.2f}-{out_s:.2f}s | {role_lbl or exp_motion or 'slot'} | {status}: {', '.join(errors + warnings) or 'OK'}"
-        rows.append(_render_row(banner, status, [_fit_tile(fr, ts) for fr, ts in zip(frames, times)]))
+        banner = f"Slot #{sidx} | {aid} {in_s:.2f}-{out_s:.2f}s | {role_lbl[:52] or exp_motion or 'slot'} | {status}: {', '.join(errors + warnings) or 'OK'}"
+        cand_tiles = [_fit_tile(fr, ts) for fr, ts in zip(frames, times)]
+        rows.append(_render_row(banner, status, ref_tiles + cand_tiles, split_after=2 if paired_ref else 0))
         reports.append({
             "slotIndex": sidx, "assetId": aid, "sourceInSec": in_s, "sourceOutSec": out_s,
             "status": status, "errors": errors, "warnings": warnings,
             "flow": flow_stats, "maxCornerOcclusion": round(max_occ, 3),
         })
+
+    if ref_cap is not None:
+        ref_cap.release()
 
     strip_path = out_dir / f"{ref_id}_verify.jpg"
     canvas = np.vstack(rows) if rows else np.zeros((BANNER_H + TILE_H, TILE_W * 6, 3), dtype=np.uint8)
@@ -212,7 +308,9 @@ def verify_ref_slots(day_folder: Path, ref_id: str, slots: List[Dict[str, Any]],
         "verifiedAt": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
         "slotsHash": compute_ref_slots_hash(ref_id, ordered), "stripPath": str(strip_path),
         "physicsPass": all(len(r["errors"]) == 0 for r in reports) and len(reports) > 0,
-        "warningCount": sum(len(r["warnings"]) for r in reports), "slotReports": reports,
+        "warningCount": sum(len(r["warnings"]) for r in reports),
+        "pairedRefFrames": paired_ref,
+        "slotReports": reports,
     }
     (out_dir / f"{ref_id}_verify.json").write_text(json.dumps(payload, indent=2), encoding="utf-8")
     return payload
@@ -329,7 +427,7 @@ def main() -> None:
             results = [
                 verify_ref_slots(day_folder, str(rec["refId"]), rec["slotOverrides"], idx_cache)
                 for rec in (audit.get("refRecommendations") or [])
-                if rec.get("recommended") and rec.get("slotOverrides")
+                if (rec.get("recommended") or rec.get("partialCast")) and rec.get("slotOverrides")
             ]
             emit_result({"dayFolder": str(day_folder), "verifiedRefs": results})
         else:
