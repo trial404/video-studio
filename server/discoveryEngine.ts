@@ -44,6 +44,7 @@ export interface MatchedRefSlot {
   unfilled?: boolean;
   refStartSec?: number;
   refVisualIntent?: string;
+  refEmotionalBeat?: string;
   refMustHave?: string;
   refRejectIf?: string;
   whyPicked?: string;
@@ -51,6 +52,7 @@ export interface MatchedRefSlot {
   criticNote?: string;
   clipDescription?: string;
   clipSpatialFeel?: string;
+  clipExperientialVibes?: string[];
   clipVisualTier?: string;
   clipHumanNote?: string;
 }
@@ -310,11 +312,13 @@ function scoreAndMatchReference(idx: DayClipIndex, ref: ReferenceCard): Discover
         sourceInSec: best.inSec,
         sourceOutSec: Number((best.inSec + needSec).toFixed(3)), score: Math.max(10, Math.min(100, best.score)),
         refStartSec: c.relSec,
-        ...(spec ? { refVisualIntent: spec.visualIntent, refMustHave: spec.mustHave, refRejectIf: spec.rejectIf } : {}),
+        ...(spec ? { refVisualIntent: spec.visualIntent, refEmotionalBeat: spec.emotionalBeat, refMustHave: spec.mustHave, refRejectIf: spec.rejectIf } : {}),
         clipDescription: best.shot.description,
         clipSpatialFeel: best.shot.spatialFeel,
+        clipExperientialVibes: best.shot.experientialVibes,
         clipVisualTier: best.shot.visualTier,
         clipHumanNote: best.shot.humanNote,
+        clipNativeFps: best.asset.nativeFps,
       });
     }
   }
@@ -554,10 +558,12 @@ export function discoverDay(dir: string, opts?: { skipProjectOverlay?: boolean }
             criticNote: ov.criticNote,
             refStartSec: Number(refStart.toFixed(3)),
             refVisualIntent: spec?.visualIntent,
+            refEmotionalBeat: spec?.emotionalBeat,
             refMustHave: spec?.mustHave,
             refRejectIf: spec?.rejectIf,
             clipDescription: sh?.description,
             clipSpatialFeel: sh?.spatialFeel,
+            clipExperientialVibes: sh?.experientialVibes,
             clipVisualTier: sh?.visualTier,
             clipHumanNote: sh?.humanNote,
             clipNativeFps: a?.nativeFps,

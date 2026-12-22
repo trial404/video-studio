@@ -762,4 +762,33 @@ describe("Phase 2 DayAudit contract, token ledger & no-silent-Codex guard", () =
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });
+
+  it("computeRefSlotsHash matches Python 1:1 with playbackRate slow-mo and BLANK slots", () => {
+    const repoRoot = path.resolve(__dirname, "../..");
+    const pyBin = path.join(repoRoot, ".venv", "bin", "python");
+    const slots = [
+      { slotIndex: 0, assetId: "IMG_6799", sourceInSec: 1.5, sourceOutSec: 3.1, playbackRate: 0.75 },
+      { slotIndex: 1, assetId: "IMG_6827", sourceInSec: 34.0, sourceOutSec: 38.0, playbackRate: 1.0 },
+      { slotIndex: 2, unfilled: true, assetId: "", sourceInSec: 0, sourceOutSec: 0 },
+    ];
+    const tsHash = computeRefSlotsHash("ref-instagram-de4yhptiboo", slots);
+    const pyHash = execFileSync(
+      pyBin,
+      [
+        "-c",
+        [
+          "import json, sys",
+          `sys.path.insert(0, ${JSON.stringify(path.join(repoRoot, "python"))})`,
+          "from verify_audit_slots import compute_ref_slots_hash",
+          `print(compute_ref_slots_hash('ref-instagram-de4yhptiboo', json.loads(${JSON.stringify(JSON.stringify(slots))})))`,
+        ].join("\n"),
+      ],
+      { encoding: "utf-8" }
+    ).trim();
+    expect(tsHash).toBe(pyHash);
+    // Backwards-compatible: omitting playbackRate equals playbackRate=1.0
+    const tsDefault = computeRefSlotsHash("ref-test", [{ slotIndex: 0, assetId: "IMG_1", sourceInSec: 1, sourceOutSec: 2 }]);
+    const tsOne = computeRefSlotsHash("ref-test", [{ slotIndex: 0, assetId: "IMG_1", sourceInSec: 1, sourceOutSec: 2, playbackRate: 1.0 }]);
+    expect(tsDefault).toBe(tsOne);
+  });
 });

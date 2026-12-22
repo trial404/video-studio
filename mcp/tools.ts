@@ -1498,6 +1498,7 @@ export const STUDIO_TOOLS: StudioToolDef<any>[] = [
       "Validates and commits Stage-B full-clip AI grid audit updates (cleanInSec/cleanOutSec hero windows, visualPeakSec, visualTier, shotScale, description, keywords, discardZones) into <dayFolder>/cache/clip_index.json (stageBCommitted=true) and syncs data/library.db.",
     inputShape: {
       dayFolder: z.string().min(1),
+      dayPaletteSummary: z.string().optional(),
       clipIndex: z.record(z.unknown()).optional(),
       updates: z
         .array(
@@ -1506,6 +1507,19 @@ export const STUDIO_TOOLS: StudioToolDef<any>[] = [
             selectId: z.string().optional(),
             visualTier: z.enum(["HERO", "USABLE", "SKIP_FILLER"]).optional(),
             shotScale: z.enum(["tight_detail", "pov_walk", "medium_subject", "wide_scale"]).optional(),
+            spatialFeel: z
+              .enum([
+                "wide_expanse",
+                "telephoto_compressed",
+                "human_tiny_in_vastness",
+                "intimate_macro",
+                "walking_selfie",
+                "forest_canopy",
+                "water_detail",
+                "other",
+              ])
+              .optional(),
+            experientialVibes: z.array(z.string()).optional(),
             hasTalkingFace: z.boolean().optional(),
             hasVisibleWater: z.boolean().optional(),
             isWalkingShot: z.boolean().optional(),
@@ -1537,6 +1551,7 @@ export const STUDIO_TOOLS: StudioToolDef<any>[] = [
         ...baseIndex,
         dayFolder: args.dayFolder,
         stageBCommitted: true,
+        ...(args.dayPaletteSummary?.trim() ? { dayPaletteSummary: args.dayPaletteSummary.trim() } : {}),
       });
 
       let updatedAssets = 0;
@@ -1554,6 +1569,10 @@ export const STUDIO_TOOLS: StudioToolDef<any>[] = [
                 upd.visualTier === "HERO" ? 90 : upd.visualTier === "USABLE" ? 68 : 20;
             }
             if (upd.shotScale) targetShot.shotScale = upd.shotScale;
+            if (upd.spatialFeel) targetShot.spatialFeel = upd.spatialFeel;
+            if (upd.experientialVibes?.length) {
+              targetShot.experientialVibes = upd.experientialVibes.map((v) => v.trim().toLowerCase()).filter(Boolean);
+            }
             if (typeof upd.hasTalkingFace === "boolean") {
               targetShot.hasTalkingFace = upd.hasTalkingFace;
               if (upd.hasTalkingFace) {

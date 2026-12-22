@@ -113,7 +113,7 @@ export function populateStoryTimeline(params: {
     curF += durF;
   };
 
-  const appendBrollSpan = (spanF: number, beatPreferredIds?: string[]) => {
+  const appendBrollSpan = (spanF: number, beatPreferredIds?: string[], beatNote?: string) => {
     const targetEnd = Math.min(totF, curF + spanF);
     const isFastRecap = auditStory?.category === "day_recap";
     const beatSet = beatPreferredIds?.length ? new Set(beatPreferredIds) : null;
@@ -136,7 +136,7 @@ export function populateStoryTimeline(params: {
         id: `v1_${curF}`, trackId: "V1_MAIN", type: "video", assetId: p.a.assetId, startFrame: curF, durationInFrames: durF,
         trimBeforeFrames: toF(p.s.cleanInSec), playbackRate: 1, transform: { scale: 1, xPct: 0, yPct: 0 },
         whySelected: beatSet?.has(p.a.assetId)
-          ? "Beat-locked story B-roll"
+          ? beatNote || "Beat-locked story B-roll"
           : preferredIds.has(p.a.assetId)
             ? "Story-matched scenic B-roll"
             : "Supporting day B-roll",
@@ -192,7 +192,8 @@ export function populateStoryTimeline(params: {
         appendLiveQuote(quotes[qi], qi);
         nextQuoteIdx = Math.max(nextQuoteIdx, qi + 1);
       } else {
-        appendBrollSpan(Math.max(24, toF(beat.durationSec)), beat.assetIds);
+        const beatNote = [beat.refBeatRole, beat.visualStrategy].filter(Boolean).join(" · ");
+        appendBrollSpan(Math.max(24, toF(beat.durationSec)), beat.assetIds, beatNote || undefined);
       }
     }
     if (curF < totF) appendBrollSpan(totF - curF);

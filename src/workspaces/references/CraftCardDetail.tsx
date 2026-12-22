@@ -19,17 +19,19 @@ export const CraftCardDetail: React.FC<{ card: ReferenceCard }> = ({ card }) => 
 
   const [formatEngine, setFormatEngine] = useState<string>(card.formatEngine ?? "");
   const [audioContract, setAudioContract] = useState<string>(card.audioContract ?? "");
+  const [matchMode, setMatchMode] = useState<string>(card.humanSpec?.matchMode ?? "");
   const [whySaved, setWhySaved] = useState(card.humanSpec?.whySaved || card.humanNote || "");
   const [unifyingLaw, setUnifyingLaw] = useState(card.humanSpec?.unifyingLaw || "");
   const [allowableSubs, setAllowableSubs] = useState(card.humanSpec?.allowableSubstitutions || "");
   const [hardDisqualifiers, setHardDisqualifiers] = useState(card.humanSpec?.hardDisqualifiers || "");
   const [saveState, setSaveState] = useState("");
   const [showSlotSpecs, setShowSlotSpecs] = useState(false);
-  const [slotDrafts, setSlotDrafts] = useState<Record<number, { visualIntent: string; mustHave: string; rejectIf: string; saved?: string }>>({});
+  const [slotDrafts, setSlotDrafts] = useState<Record<number, { visualIntent: string; emotionalBeat: string; mustHave: string; rejectIf: string; saved?: string }>>({});
 
   useEffect(() => {
     setFormatEngine(card.formatEngine ?? "");
     setAudioContract(card.audioContract ?? "");
+    setMatchMode(card.humanSpec?.matchMode ?? "");
     setWhySaved(card.humanSpec?.whySaved || card.humanNote || "");
     setUnifyingLaw(card.humanSpec?.unifyingLaw || "");
     setAllowableSubs(card.humanSpec?.allowableSubstitutions || "");
@@ -42,6 +44,7 @@ export const CraftCardDetail: React.FC<{ card: ReferenceCard }> = ({ card }) => 
     const existing = card.slotSpecs?.find((s) => s.slotIndex === slotIndex);
     const d = slotDrafts[slotIndex] ?? {
       visualIntent: existing?.visualIntent ?? "",
+      emotionalBeat: existing?.emotionalBeat ?? "",
       mustHave: existing?.mustHave ?? "",
       rejectIf: existing?.rejectIf ?? "",
     };
@@ -53,6 +56,7 @@ export const CraftCardDetail: React.FC<{ card: ReferenceCard }> = ({ card }) => 
         body: JSON.stringify({
           slotIndex,
           visualIntent: d.visualIntent.trim(),
+          emotionalBeat: d.emotionalBeat.trim() || undefined,
           mustHave: d.mustHave.trim(),
           rejectIf: d.rejectIf.trim(),
           updatedBy: "human",
@@ -81,6 +85,7 @@ export const CraftCardDetail: React.FC<{ card: ReferenceCard }> = ({ card }) => 
             unifyingLaw: unifyingLaw.trim(),
             allowableSubstitutions: allowableSubs.trim(),
             hardDisqualifiers: hardDisqualifiers.trim(),
+            ...(matchMode ? { matchMode } : {}),
           },
         }),
       });
@@ -251,7 +256,7 @@ export const CraftCardDetail: React.FC<{ card: ReferenceCard }> = ({ card }) => 
                   </button>
                 </div>
               </div>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
                 <label className="space-y-0.5">
                   <span className="text-[10px] text-slate-400">Format Engine</span>
                   <select
@@ -282,6 +287,18 @@ export const CraftCardDetail: React.FC<{ card: ReferenceCard }> = ({ card }) => 
                     <option value="platform_native_audio">Platform Native Audio (cut silent)</option>
                     <option value="clean_local_track">Clean Local Track</option>
                     <option value="voice_plus_bed">Voiceover / Live + Bed</option>
+                  </select>
+                </label>
+                <label className="space-y-0.5">
+                  <span className="text-[10px] text-slate-400">Casting Match Mode</span>
+                  <select
+                    value={matchMode}
+                    onChange={(e) => setMatchMode(e.target.value)}
+                    className="w-full bg-studio-panel border border-studio-border rounded px-2 py-1 text-slate-100"
+                  >
+                    <option value="">Auto (Visual Grammar)</option>
+                    <option value="visual_grammar">Visual Grammar (shot scale &amp; motion)</option>
+                    <option value="experiential_transference">Experiential Transference (feeling / vibe)</option>
                   </select>
                 </label>
               </div>
@@ -447,6 +464,7 @@ export const CraftCardDetail: React.FC<{ card: ReferenceCard }> = ({ card }) => 
                   const spec: RefSlotSpec | undefined = card.slotSpecs?.find((s) => s.slotIndex === i);
                   const d = slotDrafts[i] ?? {
                     visualIntent: spec?.visualIntent ?? "",
+                    emotionalBeat: spec?.emotionalBeat ?? "",
                     mustHave: spec?.mustHave ?? "",
                     rejectIf: spec?.rejectIf ?? "",
                   };
@@ -493,6 +511,12 @@ export const CraftCardDetail: React.FC<{ card: ReferenceCard }> = ({ card }) => 
                           onChange={(e) => setD({ visualIntent: e.target.value })}
                           placeholder="Visual/story intent of this cut…"
                           className="w-full bg-studio-bg border border-studio-border rounded px-2 py-1 text-[10px] text-white"
+                        />
+                        <input
+                          value={d.emotionalBeat}
+                          onChange={(e) => setD({ emotionalBeat: e.target.value })}
+                          placeholder="Emotional beat / viewer feeling (for experiential transference)…"
+                          className="w-full bg-studio-bg border border-studio-border rounded px-2 py-0.5 text-[10px] text-fuchsia-200"
                         />
                         <div className="grid grid-cols-1 md:grid-cols-2 gap-1">
                           <input

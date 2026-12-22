@@ -30,6 +30,7 @@ export const StoryBeatSchema = z.object({
   refBeatRole: z.string().min(1),
   durationSec: z.number().positive(),
   mode: z.enum(["vo", "live_punchline", "silent_hold"]),
+  visualStrategy: z.string().optional(),
   lineOrQuote: z.string().min(1),
   assetIds: z.array(z.string().min(1)).default([]),
 });
@@ -55,6 +56,15 @@ export const EmergentStoryConceptSchema = z.object({
     "talking_short",
     "concept_reel",
   ]),
+  scriptEngine: z
+    .enum([
+      "day_recap_mary",
+      "engine_a_escalation",
+      "engine_b_deadpan_satire",
+      "engine_c_gear3_flip",
+      "other",
+    ])
+    .optional(),
   title: z.string().min(1),
   hookHeadline: z.string().min(1),
   formatHint: z.enum(["vo_plus_live", "vo_only", "live_only", "music_visual"]),

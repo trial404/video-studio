@@ -61,17 +61,25 @@ export const AudioContractSchema = z.enum([
 ]);
 export type AudioContract = z.infer<typeof AudioContractSchema>;
 
+export const MatchModeSchema = z.enum([
+  "visual_grammar",
+  "experiential_transference",
+]);
+export type MatchMode = z.infer<typeof MatchModeSchema>;
+
 export const ReferenceHumanSpecSchema = z.object({
   whySaved: z.string().default(""),
   unifyingLaw: z.string().default(""),
   allowableSubstitutions: z.string().default(""),
   hardDisqualifiers: z.string().default(""),
+  matchMode: MatchModeSchema.optional(),
 });
 export type ReferenceHumanSpec = z.infer<typeof ReferenceHumanSpecSchema>;
 
 export const RefSlotSpecSchema = z.object({
   slotIndex: z.number().int().nonnegative(),
   visualIntent: z.string().default(""),
+  emotionalBeat: z.string().optional(),
   mustHave: z.string().default(""),
   rejectIf: z.string().default(""),
   updatedBy: z.enum(["ai", "human"]).default("ai"),

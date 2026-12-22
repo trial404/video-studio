@@ -105,6 +105,7 @@ export const CleanShotSchema = z.object({
     "water_detail",
     "other",
   ]).optional(),
+  experientialVibes: z.array(z.string()).optional(),
   humanNote: z.string().optional(),
   junkReason: z.enum([
     "accidental_ground_plane",
@@ -175,6 +176,7 @@ export const DayClipIndexSchema = z.object({
   dayFolder: z.string().min(1),
   scannedAt: z.string(),
   stageBCommitted: z.boolean().default(false),
+  dayPaletteSummary: z.string().optional(),
   assets: z.record(z.string(), IndexedAssetSchema),
   layer1Health: z.record(z.unknown()).optional(),
   handoffReport: z.record(z.unknown()).optional(),
