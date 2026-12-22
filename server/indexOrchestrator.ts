@@ -276,7 +276,9 @@ export function startIndexJob(params: {
   provider?: AgentProviderPref;
   onlyFiles?: string[];
   force?: boolean;
+  buildDailies?: boolean;
 }): JobRecord {
+  const buildDailies = params.buildDailies === true;
   const label = params.onlyFiles?.length
     ? `Local M1 scan · ${params.onlyFiles.join(", ")}`
     : `Local M1 prep (0 tokens) · ${path.basename(params.dir)}`;
@@ -286,8 +288,8 @@ export function startIndexJob(params: {
     label,
     engine: "Apple Silicon MPS",
     stages: [
-      { id: "scan", label: "Local M1 scan (30fps atoms, Apple Vision, 1-load Whisper)", status: "pending" },
-      { id: "dailies", label: "Build 5 motion-grouped Dailies & handoff gate", status: "pending" },
+      { id: "scan", label: "Local M1 scan (30fps atoms, Apple Vision, 1-load Whisper, grids)", status: "pending" },
+      { id: "dailies", label: "Optional flipbook Dailies (skipped by default)", status: "pending" },
     ],
     runner: async (jobCtx) => {
       const t0 = Date.now();
@@ -295,15 +297,19 @@ export function startIndexJob(params: {
         onlyFiles: params.onlyFiles,
         force: params.force,
         pctStart: 3,
-        pctSpan: 62,
+        pctSpan: buildDailies ? 62 : 94,
         stageId: "scan",
       });
-      await runDailiesBuild(jobCtx, params.dir, {
-        force: true,
-        pctStart: 67,
-        pctSpan: 31,
-        stageId: "dailies",
-      });
+      if (buildDailies) {
+        await runDailiesBuild(jobCtx, params.dir, {
+          force: true,
+          pctStart: 67,
+          pctSpan: 31,
+          stageId: "dailies",
+        });
+      } else {
+        jobCtx.setStageStatus("dailies", "skipped", "Using .jpg contact grids for Stage B (0s)");
+      }
       const idx = readClipIndex(params.dir);
       const durationSec = Math.round(((Date.now() - t0) / 1000) * 10) / 10;
       appendTokenLedgerEntry(params.dir, {
@@ -314,12 +320,15 @@ export function startIndexJob(params: {
         outputTokens: 0,
         estimated: false,
         durationSec,
-        summary: `Scanned ${Object.keys(idx?.assets ?? {}).length} assets & built 5 Dailies locally (0 AI tokens)`,
+        summary: buildDailies
+          ? `Scanned ${Object.keys(idx?.assets ?? {}).length} assets & built 5 Dailies locally (0 AI tokens)`
+          : `Scanned ${Object.keys(idx?.assets ?? {}).length} assets locally (.jpg grids ready, Dailies skipped; 0 AI tokens)`,
       });
       return {
         ok: true,
         clipIndexPath: clipIndexPathFor(params.dir),
         assetCount: Object.keys(idx?.assets ?? {}).length,
+        dailiesBuilt: buildDailies,
         llmTokensUsed: 0,
         durationSec,
       };

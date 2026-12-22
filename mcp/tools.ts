@@ -1395,13 +1395,13 @@ export const STUDIO_TOOLS: StudioToolDef<any>[] = [
   defineTool({
     name: "studio_scan_media",
     description:
-      "Runs 100% local Apple Silicon MPS media prep (0 AI tokens): 30-FPS phone-native sub-atoms, Apple Vision face detection, single-load Whisper, spatial keyframes, 5 motion-grouped Dailies, and handoff_report.json.",
+      "Runs 100% local Apple Silicon MPS media prep (0 AI tokens): phone-native sub-atoms, Apple Vision face detection, single-load Whisper, 16-frame .jpg contact grids, and optional flipbook Dailies (off by default).",
     inputShape: {
       dayFolder: z.string().min(1),
       photosFolder: z.string().optional().describe("Optional extra folder of still photos (e.g., Canon/iPhone stills) to index alongside videos"),
       includeStills: z.boolean().optional().default(true),
       skipWhisper: z.boolean().optional().default(false),
-      buildDailies: z.boolean().optional().default(true),
+      buildDailies: z.boolean().optional().default(false),
       async: z.boolean().optional().default(true),
     },
     execute: async (args) => {
@@ -1428,7 +1428,7 @@ export const STUDIO_TOOLS: StudioToolDef<any>[] = [
             onPid: (pid) => jobCtx.registerPid(pid),
           });
           let dailiesRes: Record<string, unknown> | null = null;
-          if (args.buildDailies !== false) {
+          if (args.buildDailies === true) {
             dailiesRes = await runPythonJob<Record<string, unknown>>({
               script: "dailies_builder.py",
               subcommand: "build-dailies",
