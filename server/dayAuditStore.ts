@@ -3,7 +3,10 @@ import fs from "node:fs";
 import path from "node:path";
 import {
   DayAuditSchema,
+  RefSlotVerificationSchema,
   TokenLedgerSchema,
+  computeLiveQuotesHash,
+  computeRefSlotsHash,
   type DayAudit,
   type TokenLedger,
   type TokenLedgerEntry,
@@ -129,13 +132,85 @@ export function appendTokenLedgerEntry(
 export function writeDayAudit(
   dir: string,
   rawAudit: unknown,
-  opts?: { recordLedger?: boolean }
+  opts?: { recordLedger?: boolean; requireSlotVerification?: boolean }
 ): { audit: DayAudit; ledger: TokenLedger } {
   const parsed = DayAuditSchema.parse({
     ...(rawAudit as Record<string, unknown>),
     dayFolder: dir,
     auditedAt: (rawAudit as Record<string, unknown>)?.auditedAt || new Date().toISOString(),
   });
+
+  if (opts?.requireSlotVerification === true) {
+    const verifyDir = path.join(dir, "cache", "audit_verify");
+    for (const rec of parsed.refRecommendations) {
+      if (!rec.recommended || !rec.slotOverrides || rec.slotOverrides.length === 0) continue;
+      const expectedHash = computeRefSlotsHash(rec.refId, rec.slotOverrides);
+      const verifyPath = path.join(verifyDir, `${rec.refId}_verify.json`);
+      if (!fs.existsSync(verifyPath)) {
+        throw new Error(
+          `SLOT_VERIFICATION_REQUIRED: Reference "${rec.refId}" slotOverrides (hash ${expectedHash}) lack a verification artifact at cache/audit_verify/${rec.refId}_verify.json. Run python/verify_audit_slots.py verify and visually inspect ${rec.refId}_verify.jpg before committing day_audit.json.`
+        );
+      }
+      let verifyJson: Record<string, unknown>;
+      try {
+        verifyJson = JSON.parse(fs.readFileSync(verifyPath, "utf-8")) as Record<string, unknown>;
+      } catch {
+        throw new Error(`SLOT_VERIFICATION_REQUIRED: Invalid JSON in ${verifyPath}.`);
+      }
+      const stripPath = String(verifyJson.stripPath ?? "");
+      if (
+        verifyJson.slotsHash !== expectedHash ||
+        verifyJson.physicsPass !== true ||
+        !stripPath ||
+        !fs.existsSync(stripPath)
+      ) {
+        throw new Error(
+          `SLOT_VERIFICATION_REQUIRED: Reference "${rec.refId}" verification mismatch or failed physics (expected hash ${expectedHash}, got ${String(verifyJson.slotsHash ?? "none")}, physicsPass=${String(verifyJson.physicsPass)}). Re-run python/verify_audit_slots.py verify and inspect ${rec.refId}_verify.jpg.`
+        );
+      }
+      rec.verification = RefSlotVerificationSchema.parse({
+        verifiedAt: String(verifyJson.verifiedAt || new Date().toISOString()),
+        slotsHash: expectedHash,
+        stripPath,
+        physicsPass: true,
+        warningCount: Number(verifyJson.warningCount ?? 0),
+      });
+    }
+
+    const allQuotes: Array<{ storyId: string; assetId: string; inSec: number; outSec: number }> = [];
+    for (const st of parsed.emergentStories) {
+      for (const q of st.livePunchlineQuotes ?? []) {
+        allQuotes.push({ storyId: st.conceptId, assetId: q.assetId, inSec: q.inSec, outSec: q.outSec });
+      }
+    }
+    if (allQuotes.length > 0) {
+      const expectedQuotesHash = computeLiveQuotesHash(allQuotes);
+      const speechPath = path.join(verifyDir, "speech_verify.json");
+      if (!fs.existsSync(speechPath)) {
+        throw new Error(
+          `SPEECH_VERIFICATION_REQUIRED: Emergent stories include ${allQuotes.length} livePunchlineQuotes (hash ${expectedQuotesHash}) without cache/audit_verify/speech_verify.json. Run python/verify_audit_slots.py verify-speech first.`
+        );
+      }
+      let speechJson: Record<string, unknown>;
+      try {
+        speechJson = JSON.parse(fs.readFileSync(speechPath, "utf-8")) as Record<string, unknown>;
+      } catch {
+        throw new Error(`SPEECH_VERIFICATION_REQUIRED: Invalid JSON in ${speechPath}.`);
+      }
+      const stripPath = String(speechJson.stripPath ?? "");
+      if (
+        speechJson.quotesHash !== expectedQuotesHash ||
+        speechJson.physicsPass !== true ||
+        !stripPath ||
+        !fs.existsSync(stripPath)
+      ) {
+        throw new Error(
+          `SPEECH_VERIFICATION_REQUIRED: livePunchlineQuotes verification mismatch or failed phoneme check (expected hash ${expectedQuotesHash}, got ${String(speechJson.quotesHash ?? "none")}, physicsPass=${String(speechJson.physicsPass)}). Re-run python/verify_audit_slots.py verify-speech.`
+        );
+      }
+    }
+  }
+
   atomicWriteJson(dayAuditPathFor(dir), parsed);
 
   if (opts?.recordLedger === false) {

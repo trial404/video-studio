@@ -40,3 +40,11 @@ External AI clients (Antigravity, Codex, Claude) see **strictly these 14 tools**
 - **Preserve `humanLocked: true` clips.** Re-compiling or patching an edit must never overwrite human slot swaps.
 - **No silent paid/Codex fallback.** `server/agentRunner.ts` must never silently invoke Codex without explicit provider opt-in.
 - **Model pricing rule:** Never hardcode deprecated `gemini-2.5-flash`; use `gemini-4-hydrogen` (`thinking: "low"`, Batch/Flex API) for bulk cloud media tagging.
+
+## Fail-Loud Media Inspection & Verification Gate (`verify_audit_slots.py`)
+- **Fail-Loud `TOOL_MEDIA_UNAVAILABLE`:** Never read `>1` `.mp4` in parallel via `read_file`. If any media read returns `omitted: unavailable` or drops frames, halt immediately and report `TOOL_MEDIA_UNAVAILABLE: <path>` rather than casting from text notes or cut timestamps.
+- **Mandatory Local High-FPS Slot & Speech Gate:** Before calling `studio_commit_day_audit` or `POST /api/discover-day/audit`, run:
+  1. `.venv/bin/python python/verify_audit_slots.py verify --json-args '{"dayFolder":"...","refId":"...","slots":[...]}'` -> produces `cache/audit_verify/<refId>_verify.jpg` (6 boundary frames/slot + amber `WARN` badges) and `<refId>_verify.json` (`slotsHash`, `physicsPass`).
+  2. `.venv/bin/python python/verify_audit_slots.py verify-speech --json-args '{"dayFolder":"...","extractWav":true,"yaps":[...],"quotes":[...]}'` -> produces `cache/audit_verify/speech_verify.jpg`, `speech_verify.json` (`quotesHash`, phoneme-clip checks), and `16kHz` `.wav` slices for listening.
+- **Visually inspect `<refId>_verify.jpg` (and `speech_verify.jpg` / `.wav`)** via `read_file` before committing; `writeDayAudit(..., { requireSlotVerification: true })` rejects missing/stale `slotsHash` or `quotesHash` with HTTP 422.
+- *(Why: `1 fps` `.mp4` reads and silent parallel media drops previously allowed unviewed timestamps, finger-over-lens cuts, and mid-word clips into `day_audit.json`.)*

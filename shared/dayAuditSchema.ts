@@ -69,6 +69,15 @@ export const AuditedYapSchema = z.object({
 });
 export type AuditedYap = z.infer<typeof AuditedYapSchema>;
 
+export const RefSlotVerificationSchema = z.object({
+  verifiedAt: z.string().min(1),
+  slotsHash: z.string().regex(/^[0-9a-f]{8}$/),
+  stripPath: z.string().min(1),
+  physicsPass: z.boolean(),
+  warningCount: z.number().int().nonnegative().default(0),
+});
+export type RefSlotVerification = z.infer<typeof RefSlotVerificationSchema>;
+
 export const AuditedRefRecommendationSchema = z.object({
   refId: z.string().min(1),
   recommended: z.boolean(),
@@ -107,8 +116,44 @@ export const AuditedRefRecommendationSchema = z.object({
       })
     )
     .optional(),
+  verification: RefSlotVerificationSchema.optional(),
 });
 export type AuditedRefRecommendation = z.infer<typeof AuditedRefRecommendationSchema>;
+
+function fnv1aHex(canonical: string): string {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < canonical.length; i++) {
+    h ^= canonical.charCodeAt(i) & 0xff;
+    h = Math.imul(h, 0x01000193) >>> 0;
+  }
+  return h.toString(16).padStart(8, "0");
+}
+
+export function computeRefSlotsHash(
+  refId: string,
+  slots: Array<{ slotIndex: number; assetId: string; sourceInSec: number; sourceOutSec: number }>
+): string {
+  const ordered = [...slots].sort((a, b) => a.slotIndex - b.slotIndex);
+  const body = ordered
+    .map((s) => `${s.slotIndex}:${s.assetId}:${Math.round(s.sourceInSec * 1000)}:${Math.round(s.sourceOutSec * 1000)}`)
+    .join(";");
+  return fnv1aHex(`${refId}|${body}`);
+}
+
+export function computeLiveQuotesHash(
+  quotes: Array<{ storyId: string; assetId: string; inSec: number; outSec: number }>
+): string {
+  const ordered = [...quotes].sort(
+    (a, b) =>
+      a.storyId.localeCompare(b.storyId) ||
+      a.assetId.localeCompare(b.assetId) ||
+      a.inSec - b.inSec
+  );
+  const body = ordered
+    .map((q) => `${q.storyId}:${q.assetId}:${Math.round(q.inSec * 1000)}:${Math.round(q.outSec * 1000)}`)
+    .join(";");
+  return fnv1aHex(`quotes|${body}`);
+}
 
 export const DayAuditSchema = z.object({
   schemaVersion: z.literal(1).default(1),

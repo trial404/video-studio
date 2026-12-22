@@ -3,7 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
-import { DayAuditSchema, TokenLedgerSchema } from "../dayAuditSchema";
+import { DayAuditSchema, TokenLedgerSchema, computeLiveQuotesHash, computeRefSlotsHash } from "../dayAuditSchema";
 import { runEphemeralAgent } from "../../server/agentRunner";
 import { PROXIES_ROOT, RAW_VIDEOS_ROOT } from "../../server/config";
 import { discoverDay, isScenicEligible, listSlotCandidates, renderDiscoveredProposal } from "../../server/discoveryEngine";
@@ -515,6 +515,116 @@ describe("Phase 2 DayAudit contract, token ledger & no-silent-Codex guard", () =
     } else {
       // Even when external raw SSD is unmounted, NEVER silently resolve a 540p file inside /hrp-proxies/
       expect(resolved).toBeNull();
+    }
+  });
+
+  it("enforces slotsHash & quotesHash verification gates in writeDayAudit when requireSlotVerification is true", () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "vs_slot_verify_gate_"));
+    try {
+      const verifyDir = path.join(tmpDir, "cache", "audit_verify");
+      fs.mkdirSync(verifyDir, { recursive: true });
+      const refId = "ref-test-gate";
+      const slots = [
+        { slotIndex: 0, selectId: "IMG_6827_s01", assetId: "IMG_6827", sourceInSec: 34.0, sourceOutSec: 35.8 },
+      ];
+      const quotes = [
+        { storyId: "story_01", assetId: "IMG_6814", inSec: 1.0, outSec: 4.0 },
+      ];
+      const baseAudit = {
+        dayFolder: tmpDir,
+        auditedByModel: "antigravity-neon",
+        daySummary: "Test verified day audit",
+        keyMoments: ["Moment 1"],
+        emergentStories: [
+          {
+            conceptId: "story_01",
+            anchorRefId: "ref-story-anchor",
+            category: "day_recap",
+            title: "Test Story",
+            hookHeadline: "Test hook",
+            formatHint: "vo_plus_live",
+            estimatedSec: 45,
+            sourceAssetIds: ["IMG_6814"],
+            livePunchlineQuotes: [{ assetId: "IMG_6814", inSec: 1.0, outSec: 4.0, quote: "Nice light today." }],
+          },
+        ],
+        rankedYaps: [],
+        refRecommendations: [
+          {
+            refId,
+            recommended: true,
+            fitScore: 90,
+            physicsCompatible: true,
+            slotOverrides: slots,
+          },
+        ],
+      };
+
+      // 1. Missing ref verify artifact -> throws SLOT_VERIFICATION_REQUIRED
+      expect(() => writeDayAudit(tmpDir, baseAudit, { requireSlotVerification: true, recordLedger: false })).toThrow(
+        /SLOT_VERIFICATION_REQUIRED/
+      );
+
+      const stripPath = path.join(verifyDir, `${refId}_verify.jpg`);
+      fs.writeFileSync(stripPath, "fake-jpg");
+      const verifyJsonPath = path.join(verifyDir, `${refId}_verify.json`);
+
+      // 2. physicsPass: false -> throws SLOT_VERIFICATION_REQUIRED
+      fs.writeFileSync(
+        verifyJsonPath,
+        JSON.stringify({
+          verifiedAt: new Date().toISOString(),
+          slotsHash: computeRefSlotsHash(refId, slots),
+          stripPath,
+          physicsPass: false,
+          warningCount: 0,
+        })
+      );
+      expect(() => writeDayAudit(tmpDir, baseAudit, { requireSlotVerification: true, recordLedger: false })).toThrow(
+        /SLOT_VERIFICATION_REQUIRED/
+      );
+
+      // 3. Valid ref verify artifact, but missing speech_verify.json for livePunchlineQuotes -> throws SPEECH_VERIFICATION_REQUIRED
+      fs.writeFileSync(
+        verifyJsonPath,
+        JSON.stringify({
+          verifiedAt: new Date().toISOString(),
+          slotsHash: computeRefSlotsHash(refId, slots),
+          stripPath,
+          physicsPass: true,
+          warningCount: 1,
+        })
+      );
+      expect(() => writeDayAudit(tmpDir, baseAudit, { requireSlotVerification: true, recordLedger: false })).toThrow(
+        /SPEECH_VERIFICATION_REQUIRED/
+      );
+
+      // 4. Add valid speech_verify.json -> succeeds and stamps rec.verification
+      const speechStripPath = path.join(verifyDir, "speech_verify.jpg");
+      fs.writeFileSync(speechStripPath, "fake-speech-jpg");
+      fs.writeFileSync(
+        path.join(verifyDir, "speech_verify.json"),
+        JSON.stringify({
+          verifiedAt: new Date().toISOString(),
+          quotesHash: computeLiveQuotesHash(quotes),
+          stripPath: speechStripPath,
+          physicsPass: true,
+          warningCount: 0,
+        })
+      );
+      const res = writeDayAudit(tmpDir, baseAudit, { requireSlotVerification: true, recordLedger: false });
+      expect(res.audit.refRecommendations[0].verification?.slotsHash).toBe(computeRefSlotsHash(refId, slots));
+      expect(res.audit.refRecommendations[0].verification?.physicsPass).toBe(true);
+      expect(res.audit.refRecommendations[0].verification?.warningCount).toBe(1);
+
+      // 5. Tweak sourceInSec by +0.5s after verification -> stale slotsHash throws SLOT_VERIFICATION_REQUIRED
+      const tweaked = structuredClone(baseAudit);
+      tweaked.refRecommendations[0].slotOverrides[0].sourceInSec = 34.5;
+      expect(() => writeDayAudit(tmpDir, tweaked, { requireSlotVerification: true, recordLedger: false })).toThrow(
+        /SLOT_VERIFICATION_REQUIRED/
+      );
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });
 });

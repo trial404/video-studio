@@ -115,7 +115,7 @@ export async function handleDiscoveryRoutes(ctx: RouteContext): Promise<boolean>
   if (method === "POST" && pathname === "/api/discover-day/audit") {
     const body = await readJsonBody<{ dir: string; audit: Record<string, unknown> }>(req);
     try {
-      const resAudit = writeDayAudit(body.dir, body.audit);
+      const resAudit = writeDayAudit(body.dir, body.audit, { requireSlotVerification: true });
       sendJson(res, 200, { ok: true, ...resAudit });
     } catch (e: any) {
       sendJson(res, 422, { ok: false, error: e?.message || String(e) });

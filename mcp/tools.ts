@@ -1466,7 +1466,7 @@ export const STUDIO_TOOLS: StudioToolDef<any>[] = [
       audit: z.record(z.unknown()),
     },
     execute: async (args) => {
-      const { audit, ledger } = writeDayAudit(args.dayFolder, args.audit);
+      const { audit, ledger } = writeDayAudit(args.dayFolder, args.audit, { requireSlotVerification: true });
       return {
         ok: true,
         dayAuditPath: dayAuditPathFor(args.dayFolder),

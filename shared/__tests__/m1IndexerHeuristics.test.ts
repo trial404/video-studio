@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { CleanShotSchema, DayClipIndexSchema, type CleanShot, type DayClipIndex, type IndexedAsset } from "../clipIndexSchema";
+import { computeLiveQuotesHash, computeRefSlotsHash } from "../dayAuditSchema";
 import { ensureGranularSubShots, isScenicEligible } from "../../server/discoveryEngine";
 
 describe("Fast M1 Indexer Heuristics, Junk Rejection & Sub-Shot Stability", () => {
@@ -170,5 +171,67 @@ describe("Fast M1 Indexer Heuristics, Junk Rejection & Sub-Shot Stability", () =
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
+  });
+
+  it("matches Python FNV-1a slotsHash & quotesHash bit-for-bit and separates mixed sub-atom windows", () => {
+    const repoRoot = path.resolve(__dirname, "../..");
+    const pyBin = path.join(repoRoot, ".venv", "bin", "python");
+    const slots = [
+      { slotIndex: 2, assetId: "IMG_6858", sourceInSec: 39.25, sourceOutSec: 41.25 },
+      { slotIndex: 0, assetId: "IMG_6827", sourceInSec: 34.0, sourceOutSec: 35.8 },
+      { slotIndex: 1, assetId: "IMG_6853", sourceInSec: 12.125, sourceOutSec: 14.5 },
+    ];
+    const quotes = [
+      { storyId: "story_b", assetId: "IMG_6814", inSec: 1.2, outSec: 4.8 },
+      { storyId: "story_a", assetId: "IMG_6794", inSec: 0.5, outSec: 3.125 },
+    ];
+    const tsSlotsHash = computeRefSlotsHash("ref-instagram-dcfhd5utoik", slots);
+    const tsQuotesHash = computeLiveQuotesHash(quotes);
+
+    const out = execFileSync(
+      pyBin,
+      [
+        "-c",
+        [
+          "import json, sys",
+          `sys.path.insert(0, ${JSON.stringify(path.join(repoRoot, "python"))})`,
+          "from verify_audit_slots import compute_ref_slots_hash, compute_live_quotes_hash",
+          "from clip_heuristics import classify_ground_or_junk_shot",
+          `slots = ${JSON.stringify(slots)}`,
+          `quotes = ${JSON.stringify(quotes)}`,
+          "early_clean = classify_ground_or_junk_shot(",
+          "  has_face=False, mean_luma=120.0, contrast=52.0, mean_sat=68.0, top_bot_luma_diff=64.0,",
+          "  upper_struct_lines=1, top_lap_var=420.0, bot_lap_var=1200.0, med_mag=0.35, med_top_mag=0.3, med_bot_mag=0.4,",
+          "  p90_jerk=0.8, quarantined_ratio=0.1, base_score=79.5, skin_ratio=0.02",
+          ")",
+          "late_ground = classify_ground_or_junk_shot(",
+          "  has_face=False, mean_luma=95.0, contrast=48.0, mean_sat=34.0, top_bot_luma_diff=9.0,",
+          "  upper_struct_lines=0, top_lap_var=2600.0, bot_lap_var=2100.0, med_mag=4.2, med_top_mag=4.0, med_bot_mag=4.4,",
+          "  p90_jerk=3.5, quarantined_ratio=0.45, base_score=79.5, skin_ratio=0.0",
+          ")",
+          "macro_rock = classify_ground_or_junk_shot(",
+          "  has_face=False, mean_luma=126.0, contrast=45.0, mean_sat=32.0, top_bot_luma_diff=8.0,",
+          "  upper_struct_lines=0, top_lap_var=1600.0, bot_lap_var=1500.0, med_mag=0.35, med_top_mag=0.3, med_bot_mag=0.4,",
+          "  p90_jerk=0.7, quarantined_ratio=0.0, base_score=80.6, skin_ratio=0.68",
+          ")",
+          "print(json.dumps({",
+          "  'pySlotsHash': compute_ref_slots_hash('ref-instagram-dcfhd5utoik', slots),",
+          "  'pyQuotesHash': compute_live_quotes_hash(quotes),",
+          "  'earlyClean': list(early_clean),",
+          "  'lateGround': list(late_ground),",
+          "  'macroRock': list(macro_rock),",
+          "}))",
+        ].join("\n"),
+      ],
+      { encoding: "utf-8" }
+    );
+    const parsed = JSON.parse(out.trim());
+    expect(parsed.pySlotsHash).toBe(tsSlotsHash);
+    expect(parsed.pyQuotesHash).toBe(tsQuotesHash);
+    expect(parsed.earlyClean[0]).toBeNull();
+    expect(parsed.lateGround[0]).toBe("SKIP_FILLER");
+    expect(parsed.lateGround[1]).toBe("accidental_ground_plane");
+    expect(parsed.lateGround[2]).toBeLessThanOrEqual(22);
+    expect(parsed.macroRock[0]).toBeNull();
   });
 });
