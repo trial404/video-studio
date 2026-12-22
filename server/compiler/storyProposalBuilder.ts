@@ -63,7 +63,7 @@ export function populateStoryTimeline(params: {
     a1.items.push({
       id: audioId, trackId: "A1_LIVE", type: "audio", assetId: a.assetId,
       startFrame: curF, durationInFrames: durF, trimBeforeFrames: toF(q.inSec),
-      gainDb: 0, fadeInFrames: 4, fadeOutFrames: 6, dspProfile: "live_trail_48k",
+      gainDb: 0, fadeInFrames: 2, fadeOutFrames: 2, dspProfile: "live_trail_48k",
       linkedVideoClipId: clipId,
     });
     if (s1) {
@@ -114,6 +114,41 @@ export function populateStoryTimeline(params: {
     }
   };
 
+  // Before narration is recorded, time the draft against the selected field sound.
+  if (!hasPolishedVo && auditStory?.scratchBeats?.length) {
+    if (quotes.length !== (auditStory.livePunchlineQuotes?.length ?? 0)) throw new Error("Missing scratch quote media");
+    for (const beat of auditStory.scratchBeats) {
+      if ("quoteIndex" in beat) {
+        const q = quotes[beat.quoteIndex];
+        if (!q || curF + toF(q.outSec - q.inSec) > totF) throw new Error("Invalid scratch quote or duration");
+        appendLiveQuote(q, beat.quoteIndex);
+        continue;
+      }
+      const a = idx.assets[beat.assetId];
+      const durationInFrames = toF(beat.durationSec);
+      if (!a || !fs.existsSync(a.proxyPath) || beat.inSec + beat.durationSec > a.durationSec || durationInFrames < 15)
+        throw new Error("Invalid scratch window for " + beat.assetId);
+      doc.assets[a.assetId] ??= buildAsset(a.assetId, a.filename, a.proxyPath, false, toF(a.durationSec), fps);
+      const common = { assetId: a.assetId, startFrame: curF, durationInFrames, trimBeforeFrames: toF(beat.inSec) };
+      const vid = "picture_" + curF, aid = "field_" + curF;
+      v1.items.push({ ...common, id: vid, type: "video", trackId: "V1_MAIN", playbackRate: 1,
+        transform: { scale: 1, xPct: 0, yPct: 0 }, linkedAudioClipId: aid, whySelected: beat.text });
+      a1.items.push({ ...common, id: aid, type: "audio", trackId: "A1_LIVE", gainDb: -12, dspProfile: "live_trail_48k",
+        fadeInFrames: 5, fadeOutFrames: 6, linkedVideoClipId: vid });
+      const words = beat.text.split(/\s+/);
+      const frame = (i: number) => Math.round(i * durationInFrames / words.length);
+      const size = Math.ceil(words.length / Math.ceil(words.length / 5));
+      for (let i = 0; i < words.length; i += size) {
+        const id = "draft_" + (curF + frame(i));
+        s1?.items.push({ id, type: "subtitle_phrase", trackId: "S1_SUBS", sourceAudioClipId: aid,
+          startFrame: curF + frame(i), durationInFrames: frame(Math.min(words.length, i + size)) - frame(i),
+          words: words.slice(i, i + size).map((text, j) => ({ id: id + "_" + j, text,
+            relStartFrame: frame(i + j) - frame(i), relEndFrame: frame(i + j + 1) - frame(i) })) });
+      }
+      curF += durationInFrames;
+    }
+    return;
+  }
   if (quotes.length > 0 && !hasPolishedVo) {
     const quoteTotF = quotes.reduce((sum, q) => sum + toF(q.outSec - q.inSec), 0);
     const brollBudgetPerGap = Math.max(60, Math.floor(Math.max(0, totF - quoteTotF) / Math.max(1, quotes.length)));

@@ -475,6 +475,21 @@ export function discoverDay(dir: string, opts?: { skipProjectOverlay?: boolean }
   let minedYaps = mineYaps(idx);
   if (dayAudit?.rankedYaps?.length) {
     const yapMap = new Map(dayAudit.rankedYaps.map((y) => [y.yapId, y]));
+    for (const r of dayAudit.rankedYaps) {
+      const a = idx.assets[r.assetId];
+      const { inSec, outSec } = r;
+      if (!a || inSec == null || outSec == null || outSec <= inSec || outSec > a.durationSec) continue;
+      const candidate = a.yapCandidates.find(c => c.yapId === r.yapId);
+      if (!candidate) continue;
+      const duration = Number((outSec - inSec).toFixed(2));
+      minedYaps = minedYaps.filter(y => y.yapId !== r.yapId);
+      minedYaps.push({
+        ...candidate, assetId: a.assetId, filename: a.filename, proxyPath: a.proxyPath, inSec, outSec,
+        rawDurationSec: duration, tightenedDurationSec: duration, cutDeadAirSec: 0, internalTrimRangesSec: [],
+        previewWords: (a.transcriptWords ?? []).filter(w => w.end > inSec && w.start < outSec)
+          .map(w => ({ word: w.word.trim(), removed: false })),
+      });
+    }
     minedYaps = minedYaps.map((y) => {
       const r = yapMap.get(y.yapId);
       if (!r) return y;

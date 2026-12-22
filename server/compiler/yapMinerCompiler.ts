@@ -150,7 +150,7 @@ export function compileYapTrialReels(
 
         // Frame-exact S1_SUBS phrases mapped from transcriptWords inside [s0, s1Sec]
         if (s1 && words.length > 0) {
-          const segWords = words.filter((w) => w.end > s0 - 0.05 && w.start < s1Sec + 0.05);
+          const segWords = words.filter((w) => w.end > s0 + 0.015 && w.start < s1Sec - 0.015);
           let chunk: typeof segWords = [];
           const flushChunk = () => {
             if (!chunk.length) return;

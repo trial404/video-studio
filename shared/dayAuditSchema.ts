@@ -54,6 +54,10 @@ export const EmergentStoryConceptSchema = z.object({
       })
     )
     .optional(),
+  scratchBeats: z.array(z.union([
+    z.object({ quoteIndex: z.number().int().nonnegative() }),
+    z.object({ assetId: z.string().min(1), inSec: z.number().nonnegative(), durationSec: z.number().positive(), text: z.string().trim().min(1) }),
+  ])).optional(),
   matchedSelectIds: z.array(z.string()).optional(),
 });
 export type EmergentStoryConcept = z.infer<typeof EmergentStoryConceptSchema>;
@@ -61,6 +65,8 @@ export type EmergentStoryConcept = z.infer<typeof EmergentStoryConceptSchema>;
 export const AuditedYapSchema = z.object({
   yapId: z.string().min(1),
   assetId: z.string().min(1),
+  inSec: z.number().nonnegative().optional(),
+  outSec: z.number().positive().optional(),
   rank: z.number().int().positive(),
   liveAudioWatchability: z.number().min(1).max(5),
   hookLine: z.string().min(1),
