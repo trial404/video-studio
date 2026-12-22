@@ -2,7 +2,7 @@
 
 > **Scope & Usage (Read Before Applying):**
 > - **Domain:** **Outdoor & Fitness story-driven / narrative-led spoken scripts** (Batch Factory Emergent Standalone Features — Engines A, B, and C).
-> - **Explicit Exclusions:** Do **NOT** prescribe these lenses for `@hikingwithmary`-style concise/whimsical **Day Recaps** (separate recap lane) or for **Explainer / Curiosity / Paper-Explainer / Philosophical Reflection** lanes (`STYLE_LANES.md` Lanes 8–9).
+> - **Explicit Exclusions:** Do **NOT** prescribe these lenses for `@susi.ritter`-style chronological show-as-you-tell **Day Recaps** ([SPOKEN_RECAP_PLAYBOOK.md](./SPOKEN_RECAP_PLAYBOOK.md)) or for **Explainer / Curiosity / Paper-Explainer / Philosophical Reflection** lanes (`STYLE_LANES.md` Lanes 8–9).
 > - **Circumstantial Diagnostic Lenses — Never Rigid Negative Gates:** These are **24 classic AI writing traps** observed across 22+ live calibration passes on Day 9 (`oct 9` · Cirque de Gavarnie) and their situational craft upgrades. They are **not** equally weighted and **not** ban lists; which lenses apply depends on the declared story intent, the chosen Engine (`A`, `B`, or `C`), and what actually appears in Draft 1.
 > - **Companion Files:** Master workflow & 3-Engine Map in [SPOKEN_SCRIPT_CALIBRATION_LEDGER.md](./SPOKEN_SCRIPT_CALIBRATION_LEDGER.md); complete end-to-end `Raw Inputs -> V1 -> Direct Structural Leap -> Final` exhibits in [SPOKEN_SCRIPT_CASE_STUDIES.md](./SPOKEN_SCRIPT_CASE_STUDIES.md).
 

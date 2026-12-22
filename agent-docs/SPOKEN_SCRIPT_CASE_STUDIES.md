@@ -1,7 +1,7 @@
 # Spoken Short-Form Script Case Studies (Day 9 · Engines A, B, and C)
 
 > **Purpose:** Complete end-to-end reference exhibits showing **Raw Inputs -> Uncalibrated V1 -> Direct `Inputs -> Final` Structural Leap -> Final Locked Gold Script** for all three calibrated narrative engines on **Day 9 (`oct 9` · Cirque de Gavarnie)**.
-> - **Scope:** Outdoor & Fitness **Emergent Standalone Narrative Scripts** (Batch Factory narrative slots). Does **NOT** prescribe `@hikingwithmary`-style concise/whimsical **Day Recaps** or **Explainer / Reflection** lanes.
+> - **Scope:** Outdoor & Fitness **Emergent Standalone Narrative Scripts** (Batch Factory narrative slots). Does **NOT** prescribe `@susi.ritter`-style chronological **Day Recaps** ([SPOKEN_RECAP_PLAYBOOK.md](./SPOKEN_RECAP_PLAYBOOK.md)) or **Explainer / Reflection** lanes.
 > - **How to Use Before Drafting a New Day:** Pick the Engine (`A`, `B`, or `C`) matching your approved 3-Line A/B Card in [SPOKEN_SCRIPT_CALIBRATION_LEDGER.md](./SPOKEN_SCRIPT_CALIBRATION_LEDGER.md), read that Engine's **Direct Structural Leap** and **Final Gold Script** here to calibrate voice/rhythm, and cross-check any weak seams against [SPOKEN_SCRIPT_LENSES.md](./SPOKEN_SCRIPT_LENSES.md).
 
 ---
