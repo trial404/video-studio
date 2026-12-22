@@ -18,8 +18,8 @@ import {
   type VideoClipItem,
 } from "../shared/schema";
 import { applyReferenceAudioContract } from "./compiler/referenceAudioHelper";
-import { attachBlankSlotAsset } from "./compiler/blankTemplateHelper";
-import { populateStoryTimeline } from "./compiler/storyProposalBuilder";
+import { attachBlankSlotAsset, BLANK_SLOT_ASSET_ID } from "./compiler/blankTemplateHelper";
+import { attachRecordedVoSubtitles, populateLiveStoryTimeline, populateStoryTimeline } from "./compiler/storyProposalBuilder";
 import { compileYapTrialReels } from "./compiler/yapMinerCompiler";
 import { RAW_VIDEOS_ROOT, RAW_VOLUME_ROOT } from "./config";
 import { mineYaps, normalizeYapIdAlias, type DayDiscoveryBoard, type DiscoveredRefMatch, type MatchedRefSlot } from "./discoveryEngine";
@@ -445,12 +445,13 @@ export async function upsertStoryProposalProject(params: {
   }
 
   const broll = Object.values(idx.assets)
-    .filter((a) => !isStillMedia(a.proxyPath, a) && fs.existsSync(a.proxyPath) && !a.proxyPath.startsWith(RAW_VOLUME_ROOT))
-    .flatMap((a) =>
-      a.cleanShots
-        .filter((s) => params.isScenicEligibleFn(a, s) && Math.min(s.cleanOutSec, a.durationSec) - s.cleanInSec >= 1.5)
-        .map((s) => ({ a, s }))
-    );
+    .filter((a) => fs.existsSync(a.proxyPath) && !a.proxyPath.startsWith(RAW_VOLUME_ROOT))
+    .flatMap((a) => {
+      const still = isStillMedia(a.proxyPath, a);
+      return a.cleanShots
+        .filter((s) => params.isScenicEligibleFn(a, s) && (still || Math.min(s.cleanOutSec, a.durationSec) - s.cleanInSec >= 1.5))
+        .map((s) => ({ a, s, isStill: still }));
+    });
 
   let title = params.title || matchedPkg?.title || `${board.dayName} · Day Recap`;
   let doc: ProjectDocument;
@@ -460,39 +461,7 @@ export async function upsertStoryProposalProject(params: {
     doc = createEmptyProject({ projectId: target.projectId, title, dayFolder: dir, rawDayFolder: target.rawDayFolder, editDir: target.editDir, fps: FPS });
     doc.meta.domain = target.domain;
     doc.subtitleStyle.yPercent = 68;
-    const v1 = doc.tracks.find((t) => t.id === "V1_MAIN")!;
-    const a1 = doc.tracks.find((t) => t.id === "A1_LIVE")!;
-    let curF = 0, bIdx = 0;
-    matchedPkg.liveSegments.forEach((seg, si) => {
-      const segF = Math.max(45, toF(seg.outSec - seg.inSec));
-      if (!doc.assets[seg.assetId]) {
-        doc.assets[seg.assetId] = buildMediaAsset(seg.assetId, seg.filename, seg.proxyPath, false, toF(idx.assets[seg.assetId]?.durationSec ?? seg.outSec + 2));
-      }
-      a1.items.push({
-        id: `a1_${si}`, type: "audio", trackId: "A1_LIVE", assetId: seg.assetId, startFrame: curF, durationInFrames: segF,
-        trimBeforeFrames: toF(seg.inSec), gainDb: 0, fadeInFrames: 5, fadeOutFrames: 8, dspProfile: "voiceover_clean",
-      });
-      const camF = si === 0 && broll.length ? Math.min(75, segF) : 0;
-      if (camF > 0) {
-        v1.items.push({
-          id: `v1_cam_${si}`, trackId: "V1_MAIN", type: "video", assetId: seg.assetId, startFrame: curF, durationInFrames: camF,
-          trimBeforeFrames: toF(seg.inSec), playbackRate: 1, transform: { scale: 1, xPct: 0, yPct: 0 },
-        });
-      }
-      let remF = segF - camF + (si < matchedPkg.liveSegments!.length - 1 ? 45 : 0);
-      let vCur = curF + camF;
-      while (remF > 0 && broll.length) {
-        const p = broll[bIdx++ % broll.length];
-        if (!doc.assets[p.a.assetId]) doc.assets[p.a.assetId] = buildMediaAsset(p.a.assetId, p.a.filename, p.a.proxyPath, false, toF(p.a.durationSec));
-        const takeF = Math.min(remF, Math.min(96, Math.max(42, toF(Math.min(p.s.cleanOutSec, p.a.durationSec) - p.s.cleanInSec))));
-        v1.items.push({
-          id: `v1_b_${si}_${bIdx}`, trackId: "V1_MAIN", type: "video", assetId: p.a.assetId, startFrame: vCur, durationInFrames: takeF,
-          trimBeforeFrames: toF(p.s.cleanInSec), playbackRate: 1, transform: { scale: 1, xPct: 0, yPct: 0 },
-        });
-        vCur += takeF; remF -= takeF;
-      }
-      curF = vCur;
-    });
+    populateLiveStoryTimeline({ doc, idx, broll, liveSegments: matchedPkg.liveSegments, fps: FPS, buildAsset: buildMediaAsset });
   } else {
     const auditStory =
       board.dayAudit?.emergentStories.find((s) => s.conceptId === canonicalStoryId) ??
@@ -564,6 +533,7 @@ export async function upsertStoryProposalProject(params: {
           });
         }
       }
+      await attachRecordedVoSubtitles({ doc, polishedVoPath: polished, fps: FPS });
     }
   }
 
@@ -656,22 +626,48 @@ export function overlayLinkedProjectOntoBoard(dir: string, board: DayDiscoveryBo
     match.slots = match.slots.map((s): MatchedRefSlot => {
       const v1Item = v1.items.find((it) => it.sourceBeatId === `ref_slot_${s.slotIndex}` || it.id === `slot_${s.slotIndex + 1}`);
       if (!v1Item || (v1Item.type !== "video" && v1Item.type !== "photo")) return s;
+      const durSec = Number((v1Item.durationInFrames / fps).toFixed(3));
+      const startSec = Number((v1Item.startFrame / fps).toFixed(3));
+      if (v1Item.assetId === BLANK_SLOT_ASSET_ID) {
+        return {
+          ...s,
+          unfilled: true,
+          assetId: "",
+          selectId: "",
+          filename: "BLANK SLOT",
+          proxyPath: "",
+          keyframePath: undefined,
+          mediaType: "video_clip",
+          startSec,
+          durationSec: durSec,
+          sourceInSec: 0,
+          sourceOutSec: durSec,
+          humanLocked: Boolean(v1Item.humanLocked),
+          needsChange: true,
+        };
+      }
       const assetMeta = linked.assets[v1Item.assetId];
       const rawAid = idx.assets[v1Item.assetId] ? v1Item.assetId : v1Item.assetId.includes("__") ? v1Item.assetId.split("__").slice(1).join("__") : v1Item.assetId;
-      const durSec = Number((v1Item.durationInFrames / fps).toFixed(3));
       const inSec = v1Item.type === "video" ? Number(((v1Item.trimBeforeFrames ?? 0) / fps).toFixed(3)) : 0;
+      const rate = v1Item.type === "video" ? (v1Item.playbackRate ?? 1) : 1;
       const nextKf = rawAid !== s.assetId ? idx.assets[rawAid]?.cleanShots[0]?.keyframePath : s.keyframePath;
       return {
-        ...s, assetId: rawAid, filename: assetMeta?.filename ?? s.filename, proxyPath: assetMeta?.proxyPath ?? s.proxyPath,
+        ...s, unfilled: false, assetId: rawAid, filename: assetMeta?.filename ?? s.filename, proxyPath: assetMeta?.proxyPath ?? s.proxyPath,
         mediaType: v1Item.type === "photo" ? "still_photo" : "video_clip", keyframePath: nextKf,
-        startSec: Number((v1Item.startFrame / fps).toFixed(3)), durationSec: durSec,
-        sourceInSec: inSec, sourceOutSec: Number((inSec + durSec).toFixed(3)),
+        startSec, durationSec: durSec,
+        ...(v1Item.type === "video" && v1Item.playbackRate ? { playbackRate: v1Item.playbackRate } : {}),
+        sourceInSec: inSec, sourceOutSec: Number((inSec + durSec * rate).toFixed(3)),
         humanLocked: Boolean(v1Item.humanLocked), needsChange: Boolean(v1Item.needsChange),
       };
     });
-    match.uniqueAssetsUsed = new Set(match.slots.map((x) => x.assetId)).size;
+    const filled = match.slots.filter((x) => !x.unfilled && Boolean(x.assetId));
+    match.matchedSlots = filled.length;
+    match.filledSlots = filled.length;
+    match.blankSlots = match.slots.length - filled.length;
+    match.partialCast = match.blankSlots > 0 && filled.length > 0;
+    match.uniqueAssetsUsed = new Set(filled.map((x) => x.assetId)).size;
     match.durationSec = Number(match.slots.reduce((sum, x) => sum + x.durationSec, 0).toFixed(1));
-    match.sampleThumbs = match.slots.slice(0, 4).map((x) => ({
+    match.sampleThumbs = filled.slice(0, 4).map((x) => ({
       path: x.keyframePath || x.proxyPath,
       sec: x.keyframePath || x.mediaType === "still_photo" ? 0 : Number((x.sourceInSec + x.durationSec * 0.5).toFixed(2)),
       mediaType: x.mediaType,

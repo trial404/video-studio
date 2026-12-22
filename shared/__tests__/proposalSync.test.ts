@@ -25,6 +25,7 @@ import {
 import { resolveProposalPaths, upsertYapProposalProject } from "../../server/proposalSyncService";
 import { handleWgpuStaticRoutes, saveUploadedCubeLut } from "../../server/routes/finishRoutes";
 import { parseCubeText } from "../../src/workspaces/finish/wgpuMath";
+import { lintProject } from "../editorialLinter";
 import { resolveDeterministicProposalId, splitDeterministicProjectId } from "../proposalId";
 import { createDefaultWgpuClipGrade, createDefaultWgpuOptical } from "../schema";
 
@@ -866,5 +867,171 @@ describe("Spec #02 — Deterministic Proposal Identity, Tab 1/2/3 Sync & Effects
     const v1 = opened.project.tracks.find((t) => t.id === "V1_MAIN")!;
     expect(v1.items.length).toBe(2);
     expect(v1.items.every((it) => Boolean(it.needsChange) && it.type === "video" && it.assetId === "__blank_slot__")).toBe(true);
+  });
+
+  it("Test 9: Engine A/B/C beatSheet scratch cut emits timed VO guide captions, peak-centered beat assets, and still-photo Ken Burns without duplicate windows", async () => {
+    const { dayDir } = setupSyntheticDayFixture();
+    writeDayAudit(dayDir, {
+      dayFolder: dayDir,
+      auditedByModel: "antigravity-neon",
+      daySummary: "Clear ridge traverse.",
+      keyMoments: ["Morning col", "Lake traverse"],
+      emergentStories: [
+        {
+          conceptId: "ridge_recap_01",
+          category: "standalone_feature",
+          scriptEngine: "engine_a_escalation",
+          title: "Ridge Traverse Recap",
+          hookHeadline: "Three passes before noon.",
+          formatHint: "vo_plus_live",
+          estimatedSec: 18,
+          rationale: "Strong visual progression.",
+          draftOutlineOrScript: [
+            "[GEAR 1 - Quiet trail air]",
+            "We started early before the wind picked up along the cold granite ridge.",
+            "",
+            "[LIVE - IMG_0010] \"word0 word1 word2 word3\"",
+            "",
+            "By the lake the light softened and the whole valley opened up ahead of us.",
+          ].join("\n"),
+          beatSheet: [
+            {
+              beatIndex: 0,
+              refBeatRole: "Contradiction hook",
+              durationSec: 6.0,
+              mode: "vo",
+              visualStrategy: "curiosity_gap",
+              lineOrQuote: "Fallback hook",
+              assetIds: ["IMG_PHOTO_01", "IMG_0001"],
+            },
+            {
+              beatIndex: 1,
+              refBeatRole: "Live trail punchline",
+              durationSec: 3.5,
+              mode: "live_punchline",
+              visualStrategy: "live_echo",
+              lineOrQuote: "word0 word1 word2 word3",
+              assetIds: ["IMG_0010"],
+            },
+            {
+              beatIndex: 2,
+              refBeatRole: "Valley payoff",
+              durationSec: 6.0,
+              mode: "vo",
+              visualStrategy: "scenic_breathing",
+              lineOrQuote: "Fallback closer",
+              assetIds: ["IMG_0003"],
+            },
+          ],
+          sourceAssetIds: ["IMG_PHOTO_01", "IMG_0001", "IMG_0003"],
+          livePunchlineQuotes: [
+            { assetId: "IMG_0010", inSec: 1.0, outSec: 4.5, quote: "word0 word1 word2 word3" },
+          ],
+        },
+      ],
+      rankedYaps: [],
+      refRecommendations: [],
+    });
+
+    const opened = await openDiscoveredProposalInEditor({
+      dir: dayDir,
+      kind: "emergent_story",
+      storyId: "ridge_recap_01",
+    });
+    const s1 = opened.project.tracks.find((t) => t.id === "S1_SUBS")!;
+    const v1 = opened.project.tracks.find((t) => t.id === "V1_MAIN")!;
+
+    const guidePhrases = s1.items.filter((it) => it.id.startsWith("sub_guide_"));
+    const livePhrases = s1.items.filter((it) => it.id.startsWith("sub_live_"));
+    expect(guidePhrases.length).toBeGreaterThanOrEqual(2);
+    expect(livePhrases).toHaveLength(1);
+    const guideText = guidePhrases
+      .flatMap((p) => (p.type === "subtitle_phrase" ? p.words.map((w) => w.text) : []))
+      .join(" ");
+    expect(guideText).toContain("started");
+    expect(guideText).toContain("valley");
+    expect(guideText).not.toMatch(/\[LIVE|\[GEAR/i);
+
+    const photoItem = v1.items.find((it) => it.type === "photo" && it.assetId === "IMG_PHOTO_01");
+    expect(photoItem).toBeDefined();
+    if (photoItem?.type === "photo") {
+      expect(photoItem.durationInFrames / 30).toBeGreaterThan(2.6);
+      expect(photoItem.kenBurns?.endScale).toBe(1.05);
+    }
+
+    const lint = lintProject(opened.project);
+    expect(lint.issues.filter((i) => i.ruleId === "DUPLICATE_SOURCE_WINDOW")).toHaveLength(0);
+  });
+
+  it("Test 10: AI-ranked Yap preserves ReCut dead-air trims and blankTemplate round-trips cleanly through discoverDay overlay", async () => {
+    const { dayDir, refId } = setupSyntheticDayFixture();
+    // Inject a 2.0s silence gap inside IMG_0010.transcriptWords
+    const idxPath = path.join(dayDir, "cache", "clip_index.json");
+    const idxDoc = JSON.parse(fs.readFileSync(idxPath, "utf8"));
+    const gapWords = [
+      ...Array.from({ length: 10 }, (_, i) => ({
+        word: `first${i}`,
+        start: Number((1.0 + i * 0.5).toFixed(2)),
+        end: Number((1.35 + i * 0.5).toFixed(2)),
+      })),
+      // 2.0s dead-air silence gap between 5.85s and 7.85s
+      ...Array.from({ length: 14 }, (_, i) => ({
+        word: i === 13 ? "done." : `second${i}`,
+        start: Number((7.85 + i * 0.55).toFixed(2)),
+        end: Number((8.2 + i * 0.55).toFixed(2)),
+      })),
+    ];
+    idxDoc.assets.IMG_0010.transcriptWords = gapWords;
+    fs.writeFileSync(idxPath, JSON.stringify(idxDoc, null, 2));
+
+    writeDayAudit(dayDir, {
+      dayFolder: dayDir,
+      auditedByModel: "antigravity-neon",
+      daySummary: "Audit with ranked yap and non-cast ref.",
+      keyMoments: ["Ridge"],
+      emergentStories: [],
+      rankedYaps: [
+        {
+          yapId: "IMG_0010_yap_01",
+          assetId: "IMG_0010",
+          inSec: 0.8,
+          outSec: 18.5,
+          rank: 1,
+          liveAudioWatchability: 4.5,
+          hookLine: "Test hook line",
+        },
+      ],
+      refRecommendations: [
+        { refId, recommended: false, fitScore: 30, physicsCompatible: false, reason: "Use blank template." },
+      ],
+    });
+
+    const board1 = discoverDay(dayDir);
+    expect(board1.minedYaps[0].internalTrimRangesSec.length).toBeGreaterThanOrEqual(1);
+    expect(board1.minedYaps[0].cutDeadAirSec).toBeGreaterThan(1.0);
+
+    const openedYap = await openDiscoveredProposalInEditor({
+      dir: dayDir,
+      kind: "yap",
+      yapId: "IMG_0010_yap_01",
+    });
+    const yapV1 = openedYap.project.tracks.find((t) => t.id === "V1_MAIN")!;
+    expect(yapV1.items.length).toBeGreaterThanOrEqual(2);
+    const scales = yapV1.items.map((it) => (it.type === "video" ? it.transform.scale : 1));
+    expect(scales).toContain(1.0);
+    expect(scales.some((s) => s > 1.05)).toBe(true);
+
+    // Blank template round-trip through discoverDay overlay must never split "__blank_slot__" into "blank_slot__"
+    await openDiscoveredProposalInEditor({
+      dir: dayDir,
+      kind: "reference",
+      refId,
+      blankTemplate: true,
+    });
+    const board2 = discoverDay(dayDir);
+    const refMatch = board2.referenceMatches.find((r) => r.refId === refId)!;
+    expect(refMatch.slots.every((s) => s.unfilled && s.assetId === "")).toBe(true);
+    expect(refMatch.matchedSlots).toBe(0);
+    expect(refMatch.sampleThumbs).toHaveLength(0);
   });
 });

@@ -375,6 +375,24 @@ export function normalizeYapIdAlias(yapId: string): string {
   return yapId.replace(/_y(\d{2})$/, "_yap_$1");
 }
 
+function computeDeadAirTrims(
+  words: Array<{ word: string; start: number; end: number }>,
+  inSec: number,
+  outSec: number
+): { trims: Array<[number, number]>; cutSec: number } {
+  const winWords = words.filter((w) => w.word?.trim() && w.end > inSec && w.start < outSec);
+  const trims: Array<[number, number]> = [];
+  for (let k = 0; k < winWords.length - 1; k++) {
+    if (winWords[k + 1].start - winWords[k].end > 0.75) {
+      const t0 = Number((winWords[k].end + 0.12).toFixed(2));
+      const t1 = Number((winWords[k + 1].start - 0.08).toFixed(2));
+      if (t1 > t0 + 0.15) trims.push([t0, t1]);
+    }
+  }
+  const cutSec = Number(trims.reduce((s, [a, b]) => s + Math.max(0, b - a), 0).toFixed(1));
+  return { trims, cutSec };
+}
+
 export function mineYaps(idx: DayClipIndex): DiscoveredYap[] {
   const out: DiscoveredYap[] = [];
   for (const asset of Object.values(idx.assets)) {
@@ -404,19 +422,13 @@ export function mineYaps(idx: DayClipIndex): DiscoveredYap[] {
       const allW = grp.flatMap((g) => g.words);
       if (outSec - inSec >= 5.5 && allW.length >= 12) {
         yIdx++;
-        const trims: Array<[number, number]> = [];
-        for (let k = 0; k < allW.length - 1; k++) {
-          if (allW[k + 1].start - allW[k].end > 0.75) {
-            trims.push([Number((allW[k].end + 0.12).toFixed(2)), Number((allW[k + 1].start - 0.08).toFixed(2))]);
-          }
-        }
-        const cutSec = trims.reduce((s, [a, b]) => s + Math.max(0, b - a), 0);
+        const { trims, cutSec } = computeDeadAirTrims(allW, inSec, outSec);
         out.push({
           yapId: `${asset.assetId}_yap_${String(yIdx).padStart(2, "0")}`,
           assetId: asset.assetId, filename: asset.filename, proxyPath: asset.proxyPath,
           inSec, outSec, rawDurationSec: Number((outSec - inSec).toFixed(1)),
           tightenedDurationSec: Number(Math.max(8, outSec - inSec - cutSec).toFixed(1)),
-          cutDeadAirSec: Number(cutSec.toFixed(1)),
+          cutDeadAirSec: cutSec,
           hookLine: grp[0].text.slice(0, 110),
           corePoint: grp.length > 1 ? `${grp[0].text.slice(0, 80)} → ${grp[grp.length - 1].text.slice(0, 80)}` : grp[0].text.slice(0, 110),
           windContaminated: asset.cleanShots.some((s) => s.audioClass === "wind_contaminated"),
@@ -631,6 +643,7 @@ export function discoverDay(dir: string, opts?: { skipProjectOverlay?: boolean }
         minedYaps.find((y) => normalizeYapIdAlias(y.yapId) === normId);
       if (!candidate) continue;
       const duration = Number((outSec - inSec).toFixed(2));
+      const { trims, cutSec } = computeDeadAirTrims(a.transcriptWords ?? [], inSec, outSec);
       minedYaps = minedYaps.filter((y) => normalizeYapIdAlias(y.yapId) !== normId);
       minedYaps.push({
         yapId: normId,
@@ -643,11 +656,15 @@ export function discoverDay(dir: string, opts?: { skipProjectOverlay?: boolean }
         corePoint: r.corePoint || candidate.corePoint,
         windContaminated: candidate.windContaminated,
         rawDurationSec: duration,
-        tightenedDurationSec: duration,
-        cutDeadAirSec: 0,
-        internalTrimRangesSec: [],
-        previewWords: (a.transcriptWords ?? []).filter(w => w.end > inSec && w.start < outSec)
-          .map(w => ({ word: w.word.trim(), removed: false })),
+        tightenedDurationSec: Number(Math.max(5.5, duration - cutSec).toFixed(1)),
+        cutDeadAirSec: cutSec,
+        internalTrimRangesSec: trims,
+        previewWords: (a.transcriptWords ?? [])
+          .filter((w) => w.word?.trim() && w.end > inSec && w.start < outSec)
+          .map((w) => ({
+            word: w.word.trim(),
+            removed: trims.some(([t0, t1]) => w.start >= t0 && w.end <= t1),
+          })),
       });
     }
     minedYaps = minedYaps.map((y) => {
@@ -1103,8 +1120,11 @@ export async function updateDiscoveredSlot(body: {
   const clampedIn = still ? 0 : Math.max(0, Math.min(Number(body.sourceInSec) || 0, Math.max(0, clipDur - lockedDur)));
   const clampedOut = still ? lockedDur : Number((clampedIn + lockedDur).toFixed(3));
 
+  const { unfilled: _u, whyLeftBlank: _w, playbackRate: prevRate, ...restCur } = cur;
   slots[sIdx] = {
-    ...cur,
+    ...restCur,
+    unfilled: false,
+    ...(body.assetId === cur.assetId && prevRate ? { playbackRate: prevRate } : {}),
     selectId: `manual_${body.slotIndex}_${body.assetId}`,
     assetId: body.assetId,
     proxyPath: resolvedProxy,
