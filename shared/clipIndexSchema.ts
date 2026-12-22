@@ -165,6 +165,7 @@ export const IndexedAssetSchema = z.object({
   width: z.number().int().nonnegative().optional(),
   height: z.number().int().nonnegative().optional(),
   sourceFps: z.number().positive().optional(),
+  nativeFps: z.number().positive().optional(),
   confidenceFlag: z.string().optional(),
 });
 export type IndexedAsset = z.infer<typeof IndexedAssetSchema>;

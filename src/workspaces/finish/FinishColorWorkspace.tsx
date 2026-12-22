@@ -52,6 +52,7 @@ import { ToneCurveModule } from "./ToneCurveModule";
 import { PrimaryGradePanel } from "./PrimaryGradePanel";
 import { PieSliceRemapPanel, type EyedropperMode } from "./PieSliceRemapPanel";
 import { LutModuleBody, OpticalFilmPanel } from "./OpticalFilmPanel";
+import { FinishFullReelPreviewModal } from "./FinishFullReelPreviewModal";
 
 type ModId = "masks" | "wheels" | "curve" | "primary" | "hsl" | "lut" | "optical";
 
@@ -70,6 +71,12 @@ export const FinishColorWorkspace: React.FC<{ isActive: boolean }> = ({ isActive
   const applyOps = useStudioStore((s) => s.applyOps);
   const setActiveTab = useStudioStore((s) => s.setActiveTab);
   const runJob = useStudioStore((s) => s.runJob);
+  const jobs = useStudioStore((s) => s.jobs);
+
+  const [fullPreviewOpen, setFullPreviewOpen] = useState(false);
+  const [fullPreviewJobId, setFullPreviewJobId] = useState<string | null>(null);
+  const [fullPreviewPath, setFullPreviewPath] = useState<string | null>(null);
+  const [fullPreviewError, setFullPreviewError] = useState<string | null>(null);
 
   const [conformData, setConformData] = useState<FinishConformResult | null>(null);
   const [conforming, setConforming] = useState(false);
@@ -357,6 +364,48 @@ export const FinishColorWorkspace: React.FC<{ isActive: boolean }> = ({ isActive
       selectItem(selectedClipId);
     }
   }, [isActive, selectedClipId, selectedItemId, selectItem]);
+
+  const fullPreviewJob = useMemo(
+    () => (fullPreviewJobId ? jobs.find((j) => j.jobId === fullPreviewJobId) ?? null : null),
+    [jobs, fullPreviewJobId]
+  );
+
+  useEffect(() => {
+    if (!fullPreviewJob) return;
+    if (fullPreviewJob.status === "done") {
+      const out =
+        fullPreviewJob.outputPath ||
+        (fullPreviewJob.result as { outputPath?: string } | undefined)?.outputPath ||
+        null;
+      if (out) setFullPreviewPath(out);
+      setFullPreviewError(null);
+    } else if (fullPreviewJob.status === "error") {
+      setFullPreviewError(fullPreviewJob.error || "1080p full-reel render failed");
+    }
+  }, [fullPreviewJob?.status, fullPreviewJob?.outputPath, fullPreviewJob?.error]);
+
+  const triggerFullReelPreview = useCallback(async () => {
+    if (!project) return;
+    if (videoRef.current && !videoRef.current.paused) {
+      videoRef.current.pause();
+      setIsPlaying(false);
+    }
+    setFullPreviewOpen(true);
+    setFullPreviewError(null);
+    setFullPreviewPath(null);
+    try {
+      const res = (await runJob("render-video", {
+        mode: "master",
+        outputName: "finish_preview_1080p.mp4",
+        allowProxyFallback: true,
+        async: true,
+      })) as { jobId?: string; outputPath?: string } | undefined;
+      if (res?.jobId) setFullPreviewJobId(res.jobId);
+      else if (res?.outputPath) setFullPreviewPath(res.outputPath);
+    } catch (e: any) {
+      setFullPreviewError(e?.message || String(e));
+    }
+  }, [project, runJob]);
 
   // Sync local clip grade & global optical from project.json (handles Clip switch + Undo/Redo)
   useEffect(() => {
@@ -1040,6 +1089,14 @@ export const FinishColorWorkspace: React.FC<{ isActive: boolean }> = ({ isActive
             {conforming ? `${conformPct}%` : "Refresh"}
           </button>
           <button
+            type="button"
+            onClick={() => void triggerFullReelPreview()}
+            className="px-2.5 py-1 rounded bg-sky-500/20 hover:bg-sky-500/30 border border-sky-400/50 text-sky-200 font-semibold text-[11px] flex items-center gap-1"
+            title="Render and watch the full graded 1080p reel (with real 60fps slow-mo, grades, optical FX & audio) before exporting"
+          >
+            <Play className="w-3 h-3" /> Preview Full Reel (1080p)
+          </button>
+          <button
             onClick={() => void runJob("render-video", { mode: "master" })}
             className="px-3 py-1 rounded bg-amber-400 hover:bg-amber-300 text-black font-semibold text-[11px] flex items-center gap-1.5"
           >
@@ -1470,6 +1527,21 @@ export const FinishColorWorkspace: React.FC<{ isActive: boolean }> = ({ isActive
           </CollapsibleModule>
         </aside>
       </div>
+
+      {fullPreviewOpen && (
+        <FinishFullReelPreviewModal
+          title={project.meta.title}
+          rendering={Boolean(
+            fullPreviewJob && (fullPreviewJob.status === "queued" || fullPreviewJob.status === "running")
+          )}
+          pct={fullPreviewJob?.pct ?? 0}
+          stage={fullPreviewJob?.stage ?? ""}
+          videoPath={fullPreviewPath}
+          error={fullPreviewError}
+          onRerender={() => void triggerFullReelPreview()}
+          onClose={() => setFullPreviewOpen(false)}
+        />
+      )}
     </div>
   );
 };

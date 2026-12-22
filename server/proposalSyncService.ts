@@ -190,7 +190,7 @@ export async function upsertReferenceProposalProject(params: {
       };
       itemObj = still
         ? { ...common, type: "photo", assetId: docAssetId, ...(durF / FPS > 2.6 ? { kenBurns: { startScale: 1.0, endScale: 1.05, startXPct: 0, startYPct: 0, endXPct: 0, endYPct: 0 } } : {}) }
-        : { ...common, type: "video", assetId: docAssetId, trimBeforeFrames: toF(s.sourceInSec), playbackRate: 1 };
+        : { ...common, type: "video", assetId: docAssetId, trimBeforeFrames: toF(s.sourceInSec), playbackRate: s.playbackRate ?? 1 };
     }
 
     const rawHookStr = explicitHook ? params.hookText!.trim() : match.hasIntroTextHold ? match.defaultHookText : "";

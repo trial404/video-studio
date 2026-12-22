@@ -127,6 +127,7 @@ export const AuditedRefRecommendationSchema = z.object({
         sourceDayFolder: z.string().min(1).optional(),
         sourceInSec: z.number().nonnegative().default(0),
         sourceOutSec: z.number().nonnegative().default(0),
+        playbackRate: z.number().min(0.4).max(1.25).optional(),
         startSec: z.number().nonnegative().optional(),
         durationSec: z.number().positive().optional(),
         roleLabel: z.string().optional(),
@@ -165,15 +166,17 @@ function fnv1aHex(canonical: string): string {
 
 export function computeRefSlotsHash(
   refId: string,
-  slots: Array<{ slotIndex: number; assetId?: string; unfilled?: boolean; sourceInSec?: number; sourceOutSec?: number }>
+  slots: Array<{ slotIndex: number; assetId?: string; unfilled?: boolean; sourceInSec?: number; sourceOutSec?: number; playbackRate?: number }>
 ): string {
   const ordered = [...slots].sort((a, b) => a.slotIndex - b.slotIndex);
   const body = ordered
-    .map((s) =>
-      s.unfilled || !s.assetId
-        ? `${s.slotIndex}:BLANK:0:0`
-        : `${s.slotIndex}:${s.assetId}:${Math.round((s.sourceInSec ?? 0) * 1000)}:${Math.round((s.sourceOutSec ?? 0) * 1000)}`
-    )
+    .map((s) => {
+      if (s.unfilled || !s.assetId) return `${s.slotIndex}:BLANK:0:0`;
+      const base = `${s.slotIndex}:${s.assetId}:${Math.round((s.sourceInSec ?? 0) * 1000)}:${Math.round((s.sourceOutSec ?? 0) * 1000)}`;
+      return typeof s.playbackRate === "number" && Math.abs(s.playbackRate - 1) > 0.005
+        ? `${base}@${Math.round(s.playbackRate * 100)}`
+        : base;
+    })
     .join(";");
   return fnv1aHex(`${refId}|${body}`);
 }

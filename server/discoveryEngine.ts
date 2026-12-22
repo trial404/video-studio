@@ -37,6 +37,8 @@ export interface MatchedRefSlot {
   atomRole?: string; motionClass?: string; keyframePath?: string;
   roleLabel?: string; reason?: string;
   sourceInSec: number; sourceOutSec: number; score: number;
+  playbackRate?: number;
+  clipNativeFps?: number;
   humanLocked?: boolean;
   needsChange?: boolean;
   unfilled?: boolean;
@@ -558,6 +560,8 @@ export function discoverDay(dir: string, opts?: { skipProjectOverlay?: boolean }
             clipSpatialFeel: sh?.spatialFeel,
             clipVisualTier: sh?.visualTier,
             clipHumanNote: sh?.humanNote,
+            clipNativeFps: a?.nativeFps,
+            ...(typeof ov.playbackRate === "number" ? { playbackRate: ov.playbackRate } : {}),
             sourceInSec: Number(ov.sourceInSec.toFixed(3)),
             sourceOutSec: Number(ov.sourceOutSec.toFixed(3)),
             score: 96,

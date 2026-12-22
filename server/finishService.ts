@@ -149,15 +149,19 @@ async function encodeSliceMp4(
   durSec: number,
   fps: number,
   vf: string,
-  isHdr: boolean
+  isHdr: boolean,
+  playbackRate = 1.0
 ): Promise<void> {
+  const rate = Number.isFinite(playbackRate) && playbackRate > 0.1 ? playbackRate : 1.0;
+  const srcDurSec = durSec * rate;
+  const ptsPrefix = Math.abs(rate - 1.0) > 0.005 ? `setpts=PTS/${rate.toFixed(5)},` : "";
   const fullVf = isHdr
-    ? `fps=${fps},${HDR_TONEMAP_VF},${vf},format=yuv420p`
-    : `fps=${fps},${vf},format=yuv420p`;
+    ? `${ptsPrefix}fps=${fps},${HDR_TONEMAP_VF},${vf},format=yuv420p`
+    : `${ptsPrefix}fps=${fps},${vf},format=yuv420p`;
   const baseArgs = [
     "-y", "-v", "error",
     "-ss", startSec.toFixed(4),
-    "-t", (durSec + 0.15).toFixed(4),
+    "-t", (srcDurSec + 0.15).toFixed(4),
     "-i", sourcePath,
     "-t", durSec.toFixed(4),
     "-an",
@@ -227,7 +231,8 @@ export async function conformLockedCutForFinish(
     const resolved = resolveRawOriginal(doc, asset, isPhoto);
     const stat = fs.existsSync(resolved.path) ? fs.statSync(resolved.path) : null;
     const trimBefore = item.type === "video" ? item.trimBeforeFrames ?? 0 : 0;
-    const midSec = (trimBefore + Math.floor(item.durationInFrames * 0.5)) / fps;
+    const playbackRate = item.type === "video" ? (item.playbackRate ?? 1.0) : 1.0;
+    const midSec = (trimBefore + Math.floor(item.durationInFrames * 0.5 * playbackRate)) / fps;
     const vf = buildCropVf(item, doc, width, height);
 
     const isHdr = isPhoto ? false : await probeIsHdr(resolved.path);
@@ -240,6 +245,7 @@ export async function conformLockedCutForFinish(
           mtime: stat?.mtimeMs ?? 0,
           trimBefore,
           dur: item.durationInFrames,
+          playbackRate,
           vf,
           fps,
           isHdr,
@@ -291,7 +297,7 @@ export async function conformLockedCutForFinish(
     if (conformSlices && !isPhoto && !conformedPath) {
       const startSec = trimBefore / fps;
       const durSec = item.durationInFrames / fps;
-      await encodeSliceMp4(resolved.path, sliceCandidate, startSec, durSec, fps, vf, isHdr);
+      await encodeSliceMp4(resolved.path, sliceCandidate, startSec, durSec, fps, vf, isHdr, playbackRate);
       conformedPath = sliceCandidate;
     }
 
@@ -365,6 +371,7 @@ export async function conformSingleClipForFinish(
   const resolved = resolveRawOriginal(doc, asset, false);
   const stat = fs.existsSync(resolved.path) ? fs.statSync(resolved.path) : null;
   const trimBefore = item.trimBeforeFrames ?? 0;
+  const playbackRate = item.playbackRate ?? 1.0;
   const vf = buildCropVf(item, doc, width, height);
   const isHdr = await probeIsHdr(resolved.path);
 
@@ -375,6 +382,7 @@ export async function conformSingleClipForFinish(
         mtime: stat?.mtimeMs ?? 0,
         trimBefore,
         dur: item.durationInFrames,
+        playbackRate,
         vf,
         fps,
         isHdr,
@@ -388,7 +396,7 @@ export async function conformSingleClipForFinish(
   if (!cached) {
     const startSec = trimBefore / fps;
     const durSec = item.durationInFrames / fps;
-    await encodeSliceMp4(resolved.path, conformedPath, startSec, durSec, fps, vf, isHdr);
+    await encodeSliceMp4(resolved.path, conformedPath, startSec, durSec, fps, vf, isHdr, playbackRate);
   }
   const conformedUrl = `/media?path=${encodeURIComponent(conformedPath)}`;
   return { ok: true, clipId, conformedPath, conformedUrl, videoUrl: conformedUrl, cached };
