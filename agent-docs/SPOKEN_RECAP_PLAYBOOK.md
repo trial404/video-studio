@@ -47,9 +47,9 @@ Keep 100% of Susi's pacing, clarity, warmth, and show-as-you-tell discipline whi
 - **Before (Pass 1 — trusted secondary text in `SHOT_LOG.md` without inspecting grids):**
   > *"Near the bottom I could've taken the flat road straight into town. Instead I climbed another 200 meters onto the high ridgeline traverse. Windy as hell, but the clouds finally broke over sunlit meadows and the massive limestone walls above Gavarnie."*
 - **David's steering & visual audit:** David flagged immediately: *"I need to confirm the shots because I'm not sure I actually have a clip of the massive limestone walls above Gavarnie — that feels like a jump in timeframe or timeline."* Direct multimodal inspection of `oct 8/cache/grids/IMG_6693_s01.jpg` and `IMG_6694_s01.jpg` proved David right: `SHOT_LOG.md` had mislabeled jagged gray mountain peaks under a cloud deck as Gavarnie's limestone cirque walls (which weren't filmed until Day 5 / `oct 9`).
-- **After (Grid-verified against `IMG_6693_s01.jpg` & `IMG_6694_s01.jpg`):**
-  > *"Near the bottom I could've taken the flat road straight into town. Instead I climbed another 200 meters onto the high ridgeline traverse. Windy as hell, but the clouds finally lifted to show sunlit grassy ridges, patches of blue sky, and rugged peaks opening over the valley down to Gavarnie."*
-- **Mechanism & generalizable rule:** Because `@susi.ritter`-style recaps rely on **literal show-as-you-tell sync**, naming a landmark or visual detail that isn't actually in that day's footage immediately breaks viewer trust and creates timeline bleed. Inspect `cache/grids/*.jpg` before locking any visual noun in a recap script.
+- **After (Grid-verified against `IMG_6693_s01.jpg` & `IMG_6694_s01.jpg` + exact Ossoue valley geography):**
+  > *"Near the bottom I could've taken the flat road straight into town. Instead I climbed another 200 meters onto the high ridgeline traverse. Windy as hell, but the clouds finally lifted to show sunlit grassy ridges, patches of blue sky, and rugged peaks looking down across the valley floor."*
+- **Mechanism & generalizable rule:** Because `@susi.ritter`-style recaps rely on **literal show-as-you-tell sync**, naming a landmark or adjoining valley (`Cirque de Gavarnie` limestone walls when actually descending the Ossoue valley before turning right into town) immediately breaks viewer trust and creates timeline/geography bleed. Inspect `cache/grids/*.jpg` and verify the actual valley geography before locking any visual noun in a recap script.
 
 ---
 
@@ -68,7 +68,7 @@ Keep 100% of Susi's pacing, clarity, warmth, and show-as-you-tell discipline whi
 > By midday it was one degree with alpine crows swirling overhead and frozen hands telling me two merino layers weren't enough without a synthetic fleece. Still, the trail kept handing out little surprises: a quiet footbridge by a stone cabin, a massive mushroom right beside my shoe, and a sudden rainbow arcing across the valley mist.
 >
 > **[0:38–0:51 · `IMG_6684` storm ridge walk -> `IMG_6690` David laughing in gale wind -> `IMG_6693`/`IMG_6694` sunlit grassy ridges, blue sky & rugged peaks]**
-> Near the bottom I could've taken the flat road straight into town. Instead I climbed another 200 meters onto the high ridgeline traverse. Windy as hell, but the clouds finally lifted to show sunlit grassy ridges, patches of blue sky, and rugged peaks opening over the valley down to Gavarnie.
+> Near the bottom I could've taken the flat road straight into town. Instead I climbed another 200 meters onto the high ridgeline traverse. Windy as hell, but the clouds finally lifted to show sunlit grassy ridges, patches of blue sky, and rugged peaks looking down across the valley floor.
 >
 > **[0:51–1:04 · `IMG_6698` David at Gavarnie post -> `IMG_6702` sunlit street -> `IMG_6703` synthetic fleece -> `IMG_6705` peaks over town]**
 > Four days and over 50 kilometers in, walking down that street for a synthetic jacket and a pizza felt earned. These first four days were my gear shakedown before a longer stretch without resupply. Next up, drying out in Gavarnie before heading back into the mountains.
