@@ -306,6 +306,24 @@ export function findItemById(project: ProjectDocument | null, itemId: string | n
   return null;
 }
 
+function postActiveSession(patch: {
+  projectId?: string | null;
+  activeTab?: string;
+  selectedItemId?: string | null;
+  currentFrame?: number;
+}) {
+  if (typeof window === "undefined") return;
+  try {
+    void fetch("/api/session/active", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(patch),
+    }).catch(() => {});
+  } catch {
+    // ignore network errors during background session sync
+  }
+}
+
 export const useStudioStore = create<StudioState>((set, get) => ({
   activeTab: "editor",
   oricoMounted: false,
@@ -552,8 +570,29 @@ export const useStudioStore = create<StudioState>((set, get) => ({
 
     const { projects, project } = get();
     if (!project && projects.length > 0) {
+      let savedId: string | null = null;
+      try {
+        savedId = window.localStorage?.getItem("vs.lastProjectId") || null;
+      } catch {
+        savedId = null;
+      }
+      if (!savedId) {
+        try {
+          const sRes = await fetch("/api/session/active");
+          if (sRes.ok) {
+            const sData = (await sRes.json()) as { session?: { projectId?: string | null } };
+            savedId = sData.session?.projectId ?? null;
+          }
+        } catch {
+          // ignore
+        }
+      }
+      const mostRecent = [...projects].sort((a, b) =>
+        String(b.updatedAt || "").localeCompare(String(a.updatedAt || ""))
+      )[0];
       const preferred =
-        projects.find((p) => p.projectId === "day-03-oct-07__01-day3-camera-abstraction") ??
+        (savedId ? projects.find((p) => p.projectId === savedId) : undefined) ??
+        mostRecent ??
         projects[0];
       await get().loadProject(preferred.projectId);
     }
@@ -829,6 +868,17 @@ export const useStudioStore = create<StudioState>((set, get) => ({
         audioLufsByAssetId: {},
         timelineRange: { start: 0, end: initialEnd },
       }));
+      try {
+        window.localStorage?.setItem("vs.lastProjectId", doc.projectId);
+      } catch {
+        // ignore storage quota errors
+      }
+      postActiveSession({
+        projectId: doc.projectId,
+        activeTab: get().activeTab,
+        selectedItemId: null,
+        currentFrame: 0,
+      });
       void get().refreshAudioLufs(doc.projectId);
     } catch (err) {
       set({ error: err instanceof Error ? err.message : String(err) });

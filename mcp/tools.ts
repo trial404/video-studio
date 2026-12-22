@@ -35,6 +35,7 @@ import {
 import { compileYapTrialReels } from "../server/compiler/yapMinerCompiler";
 import { formatTimecode, secToFrames } from "../shared/frameMath";
 import { RAW_DRIVE_LABEL } from "../server/config";
+import { readActiveSession } from "../server/routes/sessionRoutes";
 import {
   ProjectStore,
   REFERENCES_ROOT,
@@ -1333,10 +1334,12 @@ export const STUDIO_TOOLS: StudioToolDef<any>[] = [
     },
     execute: async (args, { store }) => {
       const mounted = isRawDriveMounted();
+      const activeSession = readActiveSession();
       const out: Record<string, unknown> = {
         oricoMounted: mounted,
         rawDriveMounted: mounted,
         rawDriveLabel: RAW_DRIVE_LABEL,
+        ...(activeSession ? { activeSession } : {}),
       };
       if (args.projectId) {
         const doc = await store.getProject(args.projectId);

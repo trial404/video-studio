@@ -1,6 +1,7 @@
 import { handleDiscoveryRoutes } from "./routes/discoveryRoutes";
 import { handleFinishSubRoutes, handleWgpuStaticRoutes } from "./routes/finishRoutes";
 import { handleReferenceRoutes } from "./routes/referenceRoutes";
+import { handleSessionRoutes } from "./routes/sessionRoutes";
 import { readJsonBody, sendJson } from "./routes/httpUtils";
 import fs from "node:fs";
 import http, { type IncomingMessage, type ServerResponse } from "node:http";
@@ -419,6 +420,11 @@ async function router(req: IncomingMessage, res: ServerResponse): Promise<void> 
     // Byte-Range Media server
     if ((method === "GET" || method === "HEAD") && pathname === "/media") {
       await handleMediaRequest(req, res, url.searchParams.get("path"));
+      return;
+    }
+
+    // Active Editor Session & Prompt Attachment endpoints
+    if (await handleSessionRoutes({ req, res, method, url, pathname })) {
       return;
     }
 
