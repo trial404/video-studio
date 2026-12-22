@@ -1,7 +1,15 @@
 # Spoken Short-Form Script Playbook & Calibration Ledger
 
-Canonical steering document and living calibration ledger for David's **spoken short-form video scripts** (Nature/Travel, Fitness/Training, Reflections).
+Canonical steering document and living calibration ledger for David's **Outdoor & Fitness narrative-led spoken short-form scripts** (Batch Factory Emergent Standalone Features).
 Modelled on the trilogy's `VOICE_CALIBRATION_AND_CHANGELOG.md`, but strictly calibrated for **spoken video delivery** — NOT careful, measured, inoffensive book/essay prose.
+
+> **Strict Scope & Lane Separation (Read First — Why This Matters):**
+> - **Applies ONLY to:** **Outdoor & Fitness story-driven / narrative-led spoken videos** (the 2+ Emergent Standalone Feature slots per day in Batch Factory, anchored on `@hamishjames`, `@noodlesandblisters`, and David's Day 2 / Day 3 / Day 9 locked gold scripts).
+> - **Does NOT prescribe `@hikingwithmary`-style Day Recaps:** In Batch Factory Section 3, each day targets at least **3 long-form spoken videos**: **1× Day Recap** (concise, warm, lightly whimsical `@hikingwithmary`-style recap — *not* trying to force dry satire or dislocated openers) + **2+× Emergent Narrative Features** (governed by this playbook's Engines A, B, and C). *(Why: forcing dry-humor satire rules onto a warm day recap breaks the intended tone variability across the 3 Batch Factory slots.)*
+> - **Does NOT prescribe Explainers, Curiosity, or Serious Reflections:** Route those strictly to their own domain playbooks in `STYLE_LANES.md` (Lanes 8–9).
+> - **Companion Deep-Dive Files (Zero Baseline Cost Outside Scripting):**
+>   - **[SPOKEN_SCRIPT_LENSES.md](./SPOKEN_SCRIPT_LENSES.md)** — All **24 un-compressed, single-pivot full-depth diagnostic lenses** (Reference Lineage -> Before -> David's steering nuance -> After -> Mechanism), framed as **circumstantial diagnostic lenses**, never rigid negative gates.
+>   - **[SPOKEN_SCRIPT_CASE_STUDIES.md](./SPOKEN_SCRIPT_CASE_STUDIES.md)** — Complete end-to-end Day 9 exhibits (**Raw Inputs -> V1 -> Direct `Inputs -> Final` Structural Leap -> Final Locked Gold Script**) for Engines A, B, and C.
 
 ---
 
@@ -35,15 +43,18 @@ Before drafting prose for any day or workout, build this **3-line A/B Card** fro
 2. **A-Plot Turn / Mechanism (1 sentence — The "Why"):** What real discovery, psychological mechanism, hard math, or reframing happens in the middle so the script *moves forward* instead of repeating the opener? *(e.g. "dropping a 20 kg pack warps your effort baseline so 20 km feels like resting"; "sugar isn't the problem, context is"; "handed-down experiences feel like a chore while self-found suffering sticks.")*
 3. **B-Plot Bridges (Max 2–3 concrete anchors from the day/footage):** Which 2–3 real moments, numbers, or verbatim live camera clips (`[LIVE — IMG_xxxx]`) act as proof for the A-Plot? **Everything else from the day stays strictly visual.**
 
-### Two Core Engines & Target Budgets
+### Mandatory 2-Step Workflow (Gate 0 -> Synthesis) & The 3 Proven Narrative Engines
 
-- **Engine A — The Hamish Engine (`170–220 words`, `45–60s`):**
-  - *Best for:* Behavioral paradoxes, physical tests, training/endurance, "rest day" contradictions, dry self-deprecation.
-  - *Signature moves:* Absurd contradiction opener in sentence 1; translate abstract numbers into vivid concrete units (`74 cans of Red Bull`, `10 kilos of unnecessary human being`, `12 inches of titanium`); causal progression (`Premise → Attempt → Discovery/Mechanism → Dry Payoff`); seamless callback loop to sentence 1.
-- **Engine B — The `@noodlesandblisters` / Observational Engine (`140–210 words`, `40–60s`):**
-  - *Best for:* Calm perspective shifts, cultural ironies, memory contrasts (like Day 2, Day 3, *Going Places / VR Kid*).
-  - *Signature moves:* Open cleanly on the concept or human distinction; pair physical experience with one vivid everyday modern contrast (`climate-controlled airport`, `VR headset`); let the visuals carry all scenic beauty while the voice stays dry, unhurried, and sharp.
-- *(Utility/Adventure note: Chronology also works when the video's declared intent is a practical route guide like `@susi.ritter` or a ticking-clock adventure like `@bryanhynes` — intent determines structure, not rigid ban lists.)*
+- **Step 1 — Gate 0 (Approve 3-Line A/B Card + Engine BEFORE Prose):** Pitch 2–3 distinct 3-Line A/B Cards (each naming Engine `A`, `B`, or `C` and its true reward/subtext) for a 30-second pick before drafting 300 words. *(Why: Script 3 v1–v2 followed all surface craft rules and still missed twice because the writer guessed the wrong A-Plot before checking.)*
+- **Step 2 — Fact-Verify & Synthesize (Never Paraphrase Steering):** Externally verify any hazy factual recall (geology, history, numbers) first, synthesize through the chosen Engine + [SPOKEN_SCRIPT_CASE_STUDIES.md](./SPOKEN_SCRIPT_CASE_STUDIES.md) gold anchor, and run circumstantial passes against [SPOKEN_SCRIPT_LENSES.md](./SPOKEN_SCRIPT_LENSES.md). **The A-Plot dictates runtime** — never crush distinct comedic/visual turns into one sentence just to chase a 60-second target when ample B-Plot footage exists on disk.
+
+| Engine | Proven Anchors | Core Mechanism | Best Fit |
+|---|---|---|---|
+| **Engine A — Contradiction & Escalation Ladder** | **Day 9 Script 1 (*Rest Day*)** · `@hamishjames` x6 | Contradiction opener -> setup-then-betrayal -> conspiratorial direct address + word-hinged B-Plot escalation where every discarded exit ramp proves the true reward subtext -> VO-to-LIVE echo bridges -> dry loop-back. | Behavioral paradoxes, workouts, rest days, physical stubbornness. |
+| **Engine B — Slow-Burn Deadpan Satire** | **Day 9 Script 2 (*Accessibility / Ramps*)** · `@noodlesandblisters` `DfCZAXFO8cr` | Dislocated everyday societal absurdity at `0:00` (audio-visual curiosity gap over hiking clips) -> concrete behavioral scaling -> trail moment third with zero scenery cushion -> hyper-specific analogy (`bodybuilder stair-climber`) -> single-story spine (2-line personal contrast) -> deadpan callback. | Cultural ironies, modern convenience vs. effort, brief trail observations. |
+| **Engine C — Self-Deprecating Spiral -> Gear 3 Flip** | **Day 9 Script 3 (*Failed the Tourist Test*)** · `@noodlesandblisters` `DdTtKQKKS6L` · David's Day 3 | Hold the thesis out of Sentence 1. **Gear 1 (sparse air):** verbal ironic hedging (`cliché + technicality`) + textured live clip -> **Gear 2 (light pulse):** diverging word-hinge chain + fact-verified whip-crack -> **Gear 3 (0.8s pause + piano chords):** authentic spoken attitude + place-native analogy + fused full-circle callback. | Reflective takeaways, travel reframes, and learning/curiosity stories that still need dry humor and tension. |
+
+- *(Recap & Utility Note: Batch Factory Slot #1 Day Recaps use the concise/whimsical `@hikingwithmary` lane instead of Engines A–C; practical route guides like `@susi.ritter` or ticking-clock adventures like `@bryanhynes` use chronology when intent calls for it.)*
 
 ---
 
@@ -152,9 +163,25 @@ Before drafting prose for any day or workout, build this **3-line A/B Card** fro
   - **B-Plot is the visual roadmap** (footage shows everything David did, with **at most 2–3 surgical bridges** entering the voiceover as concrete proof for the A-Plot).
   - **Mandatory 3-Line A/B Card** required before drafting any spoken script.
 
+### Entry 7 — 2026-12-22 (All 3 Day 9 Gold Scripts Locked + 24 Full-Depth Lenses + Scope Boundary)
+
+- **Context:** Completed full live calibration of all 3 Day 9 narrative scripts (*Rest Day* v8.1, *Accessibility / Ramps / Gavarnie Kid* v8, and *Failed the Tourist Test* Final). Writing Script 3 exposed that short 4-word diff summaries were insufficient to prevent Pass-1 regressions across fresh stories, leading to a full un-compressed library split across [SPOKEN_SCRIPT_LENSES.md](./SPOKEN_SCRIPT_LENSES.md) (24 single-pivot full-depth lenses) and [SPOKEN_SCRIPT_CASE_STUDIES.md](./SPOKEN_SCRIPT_CASE_STUDIES.md) (complete `Raw Inputs -> V1 -> Direct Structural Leap -> Final` exhibits).
+- **Major New Mechanics Promoted & Verified Across All 3 Scripts:**
+  1. **3-Engine Split + Explicit Lane Scope:** Separated Outdoor/Fitness narrative features (`Engines A, B, C`) strictly from `@hikingwithmary`-style concise/whimsical **Day Recaps** (Batch Factory Slot #1 of 3) and from Explainer/Reflection lanes (`STYLE_LANES.md` Lanes 8–9).
+  2. **Gate 0 + Fact-Verified Synthesis:** Confirm the 3-Line A/B Card + Engine before prose, verify hazy factual recall externally (`422m falls`, `Gavarnie Thrust`, real historic `lead-silver ore` mining vs. `mica schist`), and synthesize fresh creator-grade turns rather than paraphrasing steering notes.
+  3. **Visual Counter-Proof vs. Verbal Ironic Hedging:** Blunt self-deprecation works when visuals disprove it (fitness performance, hiking 20 km on a rest day); over scenic B-roll with no visual counter-proof for internal traits, invoke the cliché and hedge on a dry technicality (`Louvre / Machu Picchu`).
+  4. **Dislocated Curiosity-Gap Opener & 3-Gear Audio Arc:** Open on a dislocated everyday scene over hiking clips (`grocery-store wheelchair ramps` at `0:00` -> VR at `0:18` -> Gavarnie kid at `0:35`, lineage `@noodlesandblisters` `DfCZAXFO8cr`), and in reflective scripts hold the thesis until Gear 3 (`0.8s pause + piano chords`).
+  5. **Diverging Word-Hinge Chains & VO-to-LIVE Echo Bridges:** Hijack a closing word sideways (`terrible decisions`, `fool's -> foolish -> not foolish -> noticing -> noticed`) and echo live clips both going IN and coming OUT (`IMG_6841`, `IMG_6862`, `IMG_6789`, `IMG_6807`).
+  6. **A-Plot Dictates Runtime + Setup-Then-Betrayal:** Never crush distinct comedic turns to hit an arbitrary 60s cap (Beat Room != Prose Padding), and frame absurd mishaps as reasonable adult action betrayed by reality (`asked hostel owner first -> shaded -2°C parking lot`).
+- **Action Taken:** Created [SPOKEN_SCRIPT_LENSES.md](./SPOKEN_SCRIPT_LENSES.md) (24 full-depth circumstantial lenses) and [SPOKEN_SCRIPT_CASE_STUDIES.md](./SPOKEN_SCRIPT_CASE_STUDIES.md) (3 complete Day 9 case studies + gold anchors), updated the top scope & 3-Engine Map in this file, and loaded all 3 locked scripts into `oct 9/cache/day_audit.json`.
+
 ---
 
 ## Superseded / Rationale History
+- **2026-12-22 — Broad "Reflections" scope & rigid `140–220w` / 2-Engine budgets superseded by Outdoor/Fitness Narrative Scope + 3-Engine Map + A-Plot-Dictates-Runtime (Entry 7):**
+  - *Superseded wording:* Intro included `Reflections` alongside Nature/Travel and Fitness/Training, and Section 2 listed only 2 engines with fixed `140–220w` (`40–60s`) budgets.
+  - *Original why:* Initial A/B separation aimed to break V6's 335-word 3-plot vlog bloat by matching Hamish (`168–220w`) and `@noodlesandblisters` (`143w`) word counts.
+  - *Reason for change:* Completing Scripts 1–3 proved (a) Engine C (*Self-Deprecating Spiral -> Gear 3 Flip*) is a distinct third narrative lane, (b) chasing a hard 60s word budget crushed multi-beat comedic turns when 80 clips of B-Plot footage were available, and (c) David explicitly scoped this dry-humor narrative playbook to Outdoor & Fitness standalone features — separate from `@hikingwithmary`-style concise/whimsical Day Recaps and from Explainer/Reflection lanes.
 - **2026-12-22 — Initial 4-Step Generation Loop & V1–V6 trail-escalation framing superseded by the A-Plot / B-Plot Architecture (Sections 1–2, Entry 6):**
   - *Superseded wording:* Earlier "Repeatable 4-Step Generation Loop" focused on `"Live Inside the Escalation"` of the day's physical route (leading to 335-word multi-plot trail diaries like V6).
   - *Original why:* Tried to fix V1's thin 2-sentence summary of the Gavarnie hike by expanding the physical trail steps.
