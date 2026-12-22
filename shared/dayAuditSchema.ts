@@ -27,6 +27,8 @@ export type TokenLedger = z.infer<typeof TokenLedgerSchema>;
 
 export const EmergentStoryConceptSchema = z.object({
   conceptId: z.string().min(1),
+  anchorRefId: z.string().trim().min(1).optional(),
+  anchorRefNotes: z.string().trim().min(1).optional(),
   category: z.enum([
     "day_recap",
     "standalone_feature",

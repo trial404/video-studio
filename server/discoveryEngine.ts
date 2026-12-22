@@ -7,7 +7,7 @@ import type { ContentDomain } from "../shared/proposalId";
 import { ReferenceCardSchema, type ReferenceCard } from "../shared/refSchema";
 import type { ProjectDocument } from "../shared/schema";
 import { runEphemeralAgent } from "./agentRunner";
-import { readDailiesManifest, readDayAudit, readHandoffReport, readTokenLedger, writeDayAudit } from "./dayAuditStore";
+import { readDailiesManifest, readDayAudit, readDayMemory, readHandoffReport, readTokenLedger, writeDayAudit } from "./dayAuditStore";
 import { readClipIndex, startIndexJob } from "./indexOrchestrator";
 import { jobManager } from "./jobManager";
 import { REFERENCES_ROOT } from "./projectStore";
@@ -83,6 +83,8 @@ export interface DayDiscoveryBoard {
   layer1Warnings: string[];
   handoffReport: Record<string, unknown> | null;
   dayAudit: DayAudit | null;
+  dayMemory: string;
+  chronologicalStrip: Array<{ assetId: string; filename: string; thumbPath: string; sec: number; label: string }>;
   tokenLedger: TokenLedger;
   dailiesManifest: Record<string, unknown> | null;
   atomStats: AtomStatsSummary;
@@ -349,6 +351,7 @@ export function discoverDay(dir: string, opts?: { skipProjectOverlay?: boolean }
     ? fs.readdirSync(dir).filter((f) => /\.(mp4|mov|m4v)$/i.test(f) && !f.startsWith(".")).length : 0;
   const handoffReport = readHandoffReport(dir);
   const dayAudit = readDayAudit(dir);
+  const dayMemory = readDayMemory(dir);
   const tokenLedger = readTokenLedger(dir);
   const dailiesManifest = readDailiesManifest(dir);
   const emptyStats: AtomStatsSummary = {
@@ -359,7 +362,7 @@ export function discoverDay(dir: string, opts?: { skipProjectOverlay?: boolean }
     return {
       dayFolder: dir, dayName, indexed: false, stageBCommitted: false, rawClipCount, stillCount: 0,
       cleanSubShotCount: 0, talkingClipCount: 0, transcriptSummary: "", layer1Warnings: [],
-      handoffReport, dayAudit, tokenLedger, dailiesManifest, atomStats: emptyStats,
+      handoffReport, dayAudit, dayMemory, chronologicalStrip: [], tokenLedger, dailiesManifest, atomStats: emptyStats,
       referenceMatches: [], minedYaps: [], storyPackages: [],
     };
   }
@@ -569,10 +572,25 @@ export function discoverDay(dir: string, opts?: { skipProjectOverlay?: boolean }
     });
   }
 
+  const sortedAssets = [...assets]
+    .filter((a) => a.proxyPath && fs.existsSync(a.proxyPath))
+    .sort((a, b) => a.filename.localeCompare(b.filename));
+  const stripTarget = Math.min(14, sortedAssets.length);
+  const chronologicalStrip: DayDiscoveryBoard["chronologicalStrip"] = [];
+  for (let i = 0; i < stripTarget; i++) {
+    const idxPos = stripTarget === 1 ? 0 : Math.round((i * (sortedAssets.length - 1)) / (stripTarget - 1));
+    const a = sortedAssets[idxPos];
+    const bestShot = a.cleanShots.find((s) => s.keyframePath && fs.existsSync(s.keyframePath)) ?? a.cleanShots[0];
+    const thumbPath = bestShot?.keyframePath && fs.existsSync(bestShot.keyframePath) ? bestShot.keyframePath : a.proxyPath;
+    const sec = thumbPath === a.proxyPath && !isStillAsset(a) ? Number(((bestShot?.visualPeakSec ?? a.durationSec * 0.35)).toFixed(2)) : 0;
+    const label = a.transcriptWords?.length ? `${a.assetId} · talk` : a.assetId;
+    chronologicalStrip.push({ assetId: a.assetId, filename: a.filename, thumbPath, sec, label });
+  }
+
   const board: DayDiscoveryBoard = {
     dayFolder: dir, dayName, indexed: true, stageBCommitted: Boolean(idx.stageBCommitted || dayAudit),
     rawClipCount, stillCount, cleanSubShotCount, talkingClipCount, transcriptSummary, layer1Warnings,
-    handoffReport, dayAudit, tokenLedger, dailiesManifest, atomStats,
+    handoffReport, dayAudit, dayMemory, chronologicalStrip, tokenLedger, dailiesManifest, atomStats,
     referenceMatches, minedYaps, storyPackages,
   };
   if (!opts?.skipProjectOverlay) {

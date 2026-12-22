@@ -24,6 +24,30 @@ export function dayAuditPathFor(dir: string): string {
   return path.join(dir, "cache", "day_audit.json");
 }
 
+export function dayMemoryPathFor(dir: string): string {
+  return path.join(dir, "cache", "day_memory.md");
+}
+
+export function readDayMemory(dir: string): string {
+  const p = dayMemoryPathFor(dir);
+  if (!fs.existsSync(p)) return "";
+  try {
+    return fs.readFileSync(p, "utf-8");
+  } catch {
+    return "";
+  }
+}
+
+export function writeDayMemory(dir: string, text: string): string {
+  const p = dayMemoryPathFor(dir);
+  fs.mkdirSync(path.dirname(p), { recursive: true });
+  const cleaned = String(text ?? "").replace(/\r\n/g, "\n");
+  const tmp = `${p}.tmp`;
+  fs.writeFileSync(tmp, cleaned, "utf-8");
+  fs.renameSync(tmp, p);
+  return cleaned;
+}
+
 export function tokenLedgerPathFor(dir: string): string {
   return path.join(dir, "cache", "token_ledger.json");
 }

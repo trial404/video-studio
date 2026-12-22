@@ -5,6 +5,7 @@ import { deriveBinDir } from "../../state/useClipIndexStore";
 import { BatchReviewQueue, type BatchQueueItem } from "../editor/BatchReviewQueue";
 import { resolveMediaUrl } from "../../utils/mediaUrl";
 import { turnStyle } from "../references/Blueprint";
+import { DayMemoryPanel } from "./DayMemoryPanel";
 
 type DayInfo = { name: string; path: string; clipCount: number; indexed: boolean };
 type RenderedItem = BatchQueueItem & { jobId: string; video?: string; rotation?: number };
@@ -373,6 +374,7 @@ export function BatchFactoryWorkspace() {
   const [hookText, setHookText] = useState("");
   const [inspectRefId, setInspectRefId] = useState<string | null>(null);
   const [previewRefId, setPreviewRefId] = useState<string | null>(null);
+  const [previewYapId, setPreviewYapId] = useState<string | null>(null);
   const [flaggedSlotsByRef, setFlaggedSlotsByRef] = useState<Record<string, number[]>>({});
   const toggleFlagSlot = (refId: string, slotIdx: number) => {
     setFlaggedSlotsByRef((prev) => {
@@ -606,6 +608,17 @@ export function BatchFactoryWorkspace() {
         </div>
       )}
 
+      {board?.indexed && (
+        <DayMemoryPanel
+          dir={dir}
+          dayFolder={board.dayFolder}
+          dayMemory={board.dayMemory}
+          chronologicalStrip={board.chronologicalStrip}
+          onSaved={(nextMemory) => setBoard((prev) => (prev ? { ...prev, dayMemory: nextMemory } : prev))}
+          onError={setErr}
+        />
+      )}
+
       {busy && <div className="rounded-lg border border-studio-marigold/50 bg-studio-marigold/10 px-4 py-2.5 text-studio-marigold font-semibold">⚡ {busy}</div>}
       {err && <div className="rounded-lg border border-rose-500/50 bg-rose-500/10 px-4 py-2.5 text-rose-300">{err}</div>}
       {fcpToast && (
@@ -812,6 +825,13 @@ export function BatchFactoryWorkspace() {
                         ▶ Preview ({ref.totalSlots})
                       </button>
                       <button
+                        onClick={() => setInspectRefId(inspectRefId === ref.refId ? null : ref.refId)}
+                        className="px-2 py-2 rounded-lg bg-studio-bg border border-studio-border text-slate-300 hover:border-studio-marigold"
+                        title="Inspect AI rationale for each slot"
+                      >
+                        Slots
+                      </button>
+                      <button
                         disabled={!!busy || !ref.aiCastReady}
                         onClick={() => openInEditor({ kind: "reference", refId: ref.refId, framingMode, hookText }, ref.title, 0)}
                         className="flex-1 py-2 rounded-lg bg-studio-marigold text-black font-bold disabled:opacity-40"
@@ -865,8 +885,30 @@ export function BatchFactoryWorkspace() {
                           <span key={k} className={w.removed ? "line-through text-rose-400/80 " : ""}>{w.word} </span>
                         ))}
                       </div>
+                      {previewYapId === y.yapId && (
+                        <div className="rounded-lg overflow-hidden bg-black border border-sky-500/40 flex items-center justify-center">
+                          <video
+                            key={`${y.yapId}_${y.inSec}`}
+                            controls
+                            autoPlay
+                            playsInline
+                            className="max-h-64 max-w-full object-contain"
+                            src={resolveMediaUrl(y.proxyPath)}
+                            onLoadedMetadata={(e) => {
+                              e.currentTarget.currentTime = Math.max(0, y.inSec);
+                            }}
+                          />
+                        </div>
+                      )}
                     </div>
                     <div className="flex gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setPreviewYapId(previewYapId === y.yapId ? null : y.yapId)}
+                        className="px-2.5 py-2 rounded-lg bg-studio-bg border border-studio-border text-slate-200 font-semibold hover:border-sky-400"
+                      >
+                        {previewYapId === y.yapId ? "■ Hide" : "▶ Play"}
+                      </button>
                       <button disabled={!!busy} onClick={() => openInEditor({ kind: "yap", yapId: y.yapId }, y.hookLine)}
                         className="flex-1 py-2 rounded-lg bg-studio-marigold text-black font-bold disabled:opacity-40">✎ Open in Editor →</button>
                       <button
@@ -946,6 +988,16 @@ export function BatchFactoryWorkspace() {
                         </div>
                         <div className="text-sm font-bold text-white">{pkg.title}</div>
                         <p className="text-slate-400">{pkg.angleSummary}</p>
+                        {auditStory?.anchorRefId && (
+                          <div className="rounded border border-studio-border bg-studio-bg px-3 py-2 space-y-1">
+                            <div className="text-[11px] font-medium text-studio-marigold">
+                              VO reference · <code>{auditStory.anchorRefId}</code>
+                            </div>
+                            {auditStory.anchorRefNotes && (
+                              <p className="text-xs leading-relaxed text-slate-300">{auditStory.anchorRefNotes}</p>
+                            )}
+                          </div>
+                        )}
                         <textarea
                           value={draft.script}
                           onChange={(e) => setDraft({ script: e.target.value })}
@@ -984,7 +1036,7 @@ export function BatchFactoryWorkspace() {
                         <button
                           type="button"
                           disabled={!!busy}
-                          onClick={() => openInEditor({ kind: "vo_scratch", scriptText: draft.script, title: pkg.title }, pkg.title)}
+                          onClick={() => openInEditor({ kind: "emergent_story", storyId: pkg.storyId, scriptText: draft.script, title: pkg.title }, pkg.title)}
                           className="px-3 py-1.5 rounded-lg bg-studio-marigold text-black font-bold disabled:opacity-40"
                         >
                           ✎ Open in Editor ({draft.sec}s) →

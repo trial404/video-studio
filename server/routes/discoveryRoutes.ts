@@ -10,7 +10,7 @@ import {
   updateDiscoveredSlot,
   updateEmergentStoryFeedback,
 } from "../discoveryEngine";
-import { readTokenLedger, writeDayAudit } from "../dayAuditStore";
+import { readDayMemory, readTokenLedger, writeDayAudit, writeDayMemory } from "../dayAuditStore";
 import { readJsonBody, sendJson, type RouteContext } from "./httpUtils";
 
 /** Handles Batch Factory / Day Discovery endpoints (`/api/discover-day/*`, `/api/day-proxies`). */
@@ -120,6 +120,27 @@ export async function handleDiscoveryRoutes(ctx: RouteContext): Promise<boolean>
     } catch (e: any) {
       sendJson(res, 422, { ok: false, error: e?.message || String(e) });
     }
+    return true;
+  }
+
+  if (method === "POST" && pathname === "/api/discover-day/memory") {
+    const body = await readJsonBody<{ dir: string; text: string }>(req);
+    if (!body.dir) {
+      sendJson(res, 400, { ok: false, error: "dir is required" });
+      return true;
+    }
+    const dayMemory = writeDayMemory(body.dir, body.text ?? "");
+    sendJson(res, 200, { ok: true, dayMemory });
+    return true;
+  }
+
+  if (method === "GET" && pathname === "/api/discover-day/memory") {
+    const dir = url.searchParams.get("dir") || "";
+    if (!dir) {
+      sendJson(res, 400, { ok: false, error: "dir is required" });
+      return true;
+    }
+    sendJson(res, 200, { ok: true, dayMemory: readDayMemory(dir) });
     return true;
   }
 
