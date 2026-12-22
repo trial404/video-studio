@@ -2,10 +2,16 @@ import fs from "node:fs";
 import type { CleanShot, DayClipIndex, IndexedAsset } from "../../shared/clipIndexSchema";
 import type { EmergentStoryConcept } from "../../shared/dayAuditSchema";
 import type { MediaAsset, ProjectDocument } from "../../shared/schema";
+import { attachHarvestedAmbienceBed } from "./referenceAudioHelper";
 
 export interface BrollCandidate {
   a: IndexedAsset;
   s: CleanShot;
+}
+
+export interface StoryTimelineResult {
+  liveBreakoutWindows: Array<{ startFrame: number; endFrame: number }>;
+  endFrame: number;
 }
 
 /**
@@ -25,13 +31,14 @@ export function populateStoryTimeline(params: {
   takeIndex?: number;
   hasPolishedVo: boolean;
   buildAsset: (id: string, filename: string, proxyPath: string, isStill: boolean, durFrames: number, fps?: number) => MediaAsset;
-}): void {
+}): StoryTimelineResult {
   const { doc, idx, broll, auditStory, totF, fps, hasPolishedVo, buildAsset } = params;
   const toF = (sec: number) => Math.max(0, Math.round(sec * fps));
   const v1 = doc.tracks.find((t) => t.id === "V1_MAIN")!;
   const a1 = doc.tracks.find((t) => t.id === "A1_LIVE")!;
   const v3 = doc.tracks.find((t) => t.id === "V3_TITLES");
   const s1 = doc.tracks.find((t) => t.id === "S1_SUBS");
+  const liveBreakoutWindows: Array<{ startFrame: number; endFrame: number }> = [];
 
   const preferredIds = new Set(auditStory?.sourceAssetIds ?? []);
   const orderedBroll = [
@@ -50,10 +57,20 @@ export function populateStoryTimeline(params: {
   const appendLiveQuote = (q: (typeof quotes)[number], qi: number) => {
     const a = idx.assets[q.assetId];
     if (!a) return;
-    if (!doc.assets[a.assetId]) doc.assets[a.assetId] = buildAsset(a.assetId, a.filename, a.proxyPath, false, toF(a.durationSec), fps);
+    if (!doc.assets[a.assetId]) {
+      doc.assets[a.assetId] = buildAsset(a.assetId, a.filename, a.proxyPath, false, toF(a.durationSec), fps);
+    }
+    if (a.transcriptWords?.length && !doc.assets[a.assetId].transcriptWords?.length) {
+      doc.assets[a.assetId].transcriptWords = a.transcriptWords.map((w) => ({
+        word: w.word,
+        start: w.start,
+        end: w.end,
+      }));
+    }
     const durF = Math.max(30, Math.min(toF(q.outSec - q.inSec), Math.max(30, totF - curF)));
     const clipId = `v1_live_${qi}`;
     const audioId = `a1_live_${qi}`;
+    const jLeadF = curF >= 6 ? 6 : 0;
     v1.items.push({
       id: clipId, trackId: "V1_MAIN", type: "video", assetId: a.assetId,
       startFrame: curF, durationInFrames: durF, trimBeforeFrames: toF(q.inSec),
@@ -62,10 +79,12 @@ export function populateStoryTimeline(params: {
     });
     a1.items.push({
       id: audioId, trackId: "A1_LIVE", type: "audio", assetId: a.assetId,
-      startFrame: curF, durationInFrames: durF, trimBeforeFrames: toF(q.inSec),
-      gainDb: 0, fadeInFrames: 2, fadeOutFrames: 2, dspProfile: "live_trail_48k",
+      startFrame: curF - jLeadF, durationInFrames: durF + jLeadF,
+      trimBeforeFrames: Math.max(0, toF(q.inSec) - jLeadF),
+      gainDb: 0, fadeInFrames: 3, fadeOutFrames: 4, dspProfile: "live_trail_48k",
       linkedVideoClipId: clipId,
     });
+    liveBreakoutWindows.push({ startFrame: curF - jLeadF, endFrame: curF + durF });
     if (s1) {
       const realWords = (a.transcriptWords ?? []).filter((w) => w.end > q.inSec && w.start < q.outSec);
       if (realWords.length > 0) {
@@ -94,12 +113,20 @@ export function populateStoryTimeline(params: {
     curF += durF;
   };
 
-  const appendBrollSpan = (spanF: number) => {
+  const appendBrollSpan = (spanF: number, beatPreferredIds?: string[]) => {
     const targetEnd = Math.min(totF, curF + spanF);
     const isFastRecap = auditStory?.category === "day_recap";
-    while (curF < targetEnd && orderedBroll.length) {
-      let p = orderedBroll[step++ % orderedBroll.length];
-      if (p.a.assetId === prev && orderedBroll.length > 1) p = orderedBroll[step++ % orderedBroll.length];
+    const beatSet = beatPreferredIds?.length ? new Set(beatPreferredIds) : null;
+    const pool = beatSet
+      ? [
+          ...orderedBroll.filter((p) => beatSet.has(p.a.assetId)),
+          ...orderedBroll.filter((p) => !beatSet.has(p.a.assetId)),
+        ]
+      : orderedBroll;
+    let beatStep = 0;
+    while (curF < targetEnd && pool.length) {
+      let p = beatSet ? pool[beatStep++ % pool.length] : pool[step++ % pool.length];
+      if (p.a.assetId === prev && pool.length > 1) p = beatSet ? pool[beatStep++ % pool.length] : pool[step++ % pool.length];
       prev = p.a.assetId;
       if (!doc.assets[p.a.assetId]) doc.assets[p.a.assetId] = buildAsset(p.a.assetId, p.a.filename, p.a.proxyPath, false, toF(p.a.durationSec), fps);
       const availF = Math.max(15, toF(Math.min(p.s.cleanOutSec, p.a.durationSec) - p.s.cleanInSec));
@@ -108,7 +135,11 @@ export function populateStoryTimeline(params: {
       v1.items.push({
         id: `v1_${curF}`, trackId: "V1_MAIN", type: "video", assetId: p.a.assetId, startFrame: curF, durationInFrames: durF,
         trimBeforeFrames: toF(p.s.cleanInSec), playbackRate: 1, transform: { scale: 1, xPct: 0, yPct: 0 },
-        whySelected: preferredIds.has(p.a.assetId) ? "Story-matched scenic B-roll" : "Supporting day B-roll",
+        whySelected: beatSet?.has(p.a.assetId)
+          ? "Beat-locked story B-roll"
+          : preferredIds.has(p.a.assetId)
+            ? "Story-matched scenic B-roll"
+            : "Supporting day B-roll",
       });
       curF += durF;
     }
@@ -147,19 +178,42 @@ export function populateStoryTimeline(params: {
       }
       curF += durationInFrames;
     }
-    return;
+    attachHarvestedAmbienceBed({ doc, idx, durationFrames: curF, fps, gainDb: -25, itemId: "a4_story_amb" });
+    return { liveBreakoutWindows, endFrame: curF };
   }
-  if (quotes.length > 0 && !hasPolishedVo) {
+
+  if (auditStory?.beatSheet?.length) {
+    let nextQuoteIdx = 0;
+    for (const beat of [...auditStory.beatSheet].sort((a, b) => a.beatIndex - b.beatIndex)) {
+      if (curF >= totF) break;
+      if (beat.mode === "live_punchline" && quotes.length > 0) {
+        const matchedIdx = quotes.findIndex((q, qi) => qi >= nextQuoteIdx && beat.assetIds.includes(q.assetId));
+        const qi = matchedIdx >= 0 ? matchedIdx : Math.min(nextQuoteIdx, quotes.length - 1);
+        appendLiveQuote(quotes[qi], qi);
+        nextQuoteIdx = Math.max(nextQuoteIdx, qi + 1);
+      } else {
+        appendBrollSpan(Math.max(24, toF(beat.durationSec)), beat.assetIds);
+      }
+    }
+    if (curF < totF) appendBrollSpan(totF - curF);
+  } else if (quotes.length > 0) {
+    // Preserve live punchline breakouts BOTH for scratch cuts AND when a polished VO is attached!
     const quoteTotF = quotes.reduce((sum, q) => sum + toF(q.outSec - q.inSec), 0);
-    const brollBudgetPerGap = Math.max(60, Math.floor(Math.max(0, totF - quoteTotF) / Math.max(1, quotes.length)));
+    const gapCount = hasPolishedVo ? quotes.length + 1 : quotes.length;
+    const brollBudgetPerGap = Math.max(60, Math.floor(Math.max(0, totF - quoteTotF) / Math.max(1, gapCount)));
+    if (hasPolishedVo && curF < totF) {
+      appendBrollSpan(brollBudgetPerGap);
+    }
     quotes.forEach((q, qi) => {
-      appendLiveQuote(q, qi);
+      if (curF < totF) appendLiveQuote(q, qi);
       if (curF < totF) appendBrollSpan(brollBudgetPerGap);
     });
     if (curF < totF) appendBrollSpan(totF - curF);
   } else {
     appendBrollSpan(totF);
   }
+
+  attachHarvestedAmbienceBed({ doc, idx, durationFrames: curF, fps, gainDb: -25, itemId: "a4_story_amb" });
 
   if (v3 && v1.items.length > 0 && auditStory?.hookHeadline) {
     const headline = auditStory.hookHeadline.trim().slice(0, 72);
@@ -171,4 +225,5 @@ export function populateStoryTimeline(params: {
       label: `Story Hook: ${headline.slice(0, 32)}`,
     });
   }
+  return { liveBreakoutWindows, endFrame: curF };
 }

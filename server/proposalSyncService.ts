@@ -515,7 +515,7 @@ export async function upsertStoryProposalProject(params: {
     doc = createEmptyProject({ projectId: target.projectId, title, dayFolder: dir, rawDayFolder: target.rawDayFolder, editDir: target.editDir, fps: FPS });
     doc.meta.domain = target.domain;
     doc.subtitleStyle.yPercent = 68;
-    populateStoryTimeline({
+    const storyBuild = populateStoryTimeline({
       doc,
       idx,
       broll,
@@ -527,11 +527,43 @@ export async function upsertStoryProposalProject(params: {
       buildAsset: buildMediaAsset,
     });
     if (polished && fs.existsSync(polished)) {
-      doc.assets.vo_m = { id: "vo_m", kind: "vo", filename: path.basename(polished), proxyPath: polished, durationFrames: totF, width: 0, height: 0 };
-      doc.tracks.find((t) => t.id === "A2_VO")!.items.push({
-        id: "a2_m", type: "audio", trackId: "A2_VO", assetId: "vo_m", startFrame: 12, durationInFrames: Math.max(30, totF - 20),
-        trimBeforeFrames: 0, gainDb: 0, fadeInFrames: 4, fadeOutFrames: 10, dspProfile: "voiceover_clean",
-      });
+      const timelineEndF = Math.max(totF, storyBuild.endFrame);
+      doc.assets.vo_m = { id: "vo_m", kind: "vo", filename: path.basename(polished), proxyPath: polished, durationFrames: timelineEndF, width: 0, height: 0 };
+      const a2 = doc.tracks.find((t) => t.id === "A2_VO")!;
+      const breakouts = [...storyBuild.liveBreakoutWindows].sort((a, b) => a.startFrame - b.startFrame);
+      if (breakouts.length === 0) {
+        a2.items.push({
+          id: "a2_m", type: "audio", trackId: "A2_VO", assetId: "vo_m", startFrame: 12, durationInFrames: Math.max(30, timelineEndF - 20),
+          trimBeforeFrames: 0, gainDb: 0, fadeInFrames: 4, fadeOutFrames: 10, dspProfile: "voiceover_clean",
+        });
+      } else {
+        // Split VO around live trail quote breakouts with 6f breath margin so VO never talks over A1_LIVE
+        const breathF = 6;
+        let tlStart = 12;
+        let voOffset = 0;
+        let segIdx = 0;
+        for (const win of breakouts) {
+          const segEnd = Math.max(tlStart, win.startFrame - breathF);
+          const segDur = segEnd - tlStart;
+          if (segDur >= 15) {
+            a2.items.push({
+              id: `a2_m_${segIdx++}`, type: "audio", trackId: "A2_VO", assetId: "vo_m",
+              startFrame: tlStart, durationInFrames: segDur, trimBeforeFrames: voOffset,
+              gainDb: 0, fadeInFrames: 4, fadeOutFrames: 6, dspProfile: "voiceover_clean",
+            });
+            voOffset += segDur;
+          }
+          tlStart = Math.max(tlStart, win.endFrame + breathF);
+        }
+        const tailDur = Math.max(0, timelineEndF - 8 - tlStart);
+        if (tailDur >= 15) {
+          a2.items.push({
+            id: `a2_m_${segIdx++}`, type: "audio", trackId: "A2_VO", assetId: "vo_m",
+            startFrame: tlStart, durationInFrames: tailDur, trimBeforeFrames: voOffset,
+            gainDb: 0, fadeInFrames: 4, fadeOutFrames: 10, dspProfile: "voiceover_clean",
+          });
+        }
+      }
     }
   }
 

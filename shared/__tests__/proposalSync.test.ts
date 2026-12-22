@@ -764,4 +764,75 @@ describe("Spec #02 — Deterministic Proposal Identity, Tab 1/2/3 Sync & Effects
     expect(legacyAliasYap.project.projectId).toBe(headlessYap.project.projectId);
     expect(legacyAliasYap.project.revision).toBe(headlessYap.project.revision);
   });
+
+  it("Test 7 (Milestone 3B): Yap compiler adds intra-span B-roll + transcriptWords + -28dB A4 bed; Story keeps live breakouts with polished VO", async () => {
+    const { dayDir } = setupSyntheticDayFixture();
+    const ambFile = path.join(dayDir, "cache", "amb_trail.wav");
+    fs.writeFileSync(ambFile, "RIFF-stub");
+    const idxPath = path.join(dayDir, "cache", "clip_index.json");
+    const idxDoc = JSON.parse(fs.readFileSync(idxPath, "utf-8"));
+    idxDoc.assets.IMG_0001.harvestedAudioPaths = [ambFile];
+    fs.writeFileSync(idxPath, JSON.stringify(idxDoc, null, 2));
+
+    // Single-span ~16.7s Yap (0 internal trims) must still get >=1 intra-span V2_OVERLAY B-roll cutaway, transcriptWords, and -28 dB A4_SFX bed
+    const yapBuilt = await upsertYapProposalProject({ dir: dayDir, yapId: "IMG_0010_yap_01" });
+    const v2Items = yapBuilt.project.tracks.find((t) => t.id === "V2_OVERLAY")!.items;
+    expect(v2Items.length).toBeGreaterThanOrEqual(1);
+    expect(yapBuilt.project.assets.IMG_0010?.transcriptWords?.length).toBeGreaterThan(10);
+    const yapA4 = yapBuilt.project.tracks.find((t) => t.id === "A4_SFX")!.items;
+    expect(yapA4).toHaveLength(1);
+    if (yapA4[0].type === "audio") {
+      expect(yapA4[0].gainDb).toBe(-28);
+    }
+
+    // Story with hasPolishedVo=true AND livePunchlineQuotes must preserve A1_LIVE breakouts + S1_SUBS + -25dB A4_SFX
+    const { populateStoryTimeline } = await import("../../server/compiler/storyProposalBuilder");
+    const { createEmptyProject } = await import("../schema");
+    const doc = createEmptyProject({
+      projectId: "test_story_vo_breakout",
+      title: "VO + Live Breakout",
+      dayFolder: dayDir,
+      rawDayFolder: path.join(RAW_VOLUME_ROOT, "videos", path.basename(dayDir)),
+      editDir: path.join(dayDir, "cache", "tmp_story"),
+      fps: 30,
+    });
+    const broll = [
+      { a: idxDoc.assets.IMG_0001, s: idxDoc.assets.IMG_0001.cleanShots[0] },
+      { a: idxDoc.assets.IMG_0002, s: idxDoc.assets.IMG_0002.cleanShots[0] },
+    ];
+    const built = populateStoryTimeline({
+      doc,
+      idx: idxDoc,
+      broll,
+      auditStory: {
+        conceptId: "vo_plus_live_01",
+        anchorRefId: "ref-story-anchor",
+        category: "standalone_feature",
+        title: "VO + Live Test",
+        hookHeadline: "Cold wind over the col",
+        formatHint: "vo_plus_live",
+        estimatedSec: 25,
+        rationale: "Test breakout preservation",
+        draftOutlineOrScript: "Short spoken test.",
+        sourceAssetIds: ["IMG_0001", "IMG_0002", "IMG_0010"],
+        livePunchlineQuotes: [
+          { assetId: "IMG_0010", inSec: 1.0, outSec: 4.5, quote: "word0 word1 word2" },
+        ],
+      },
+      totF: 30 * 20,
+      fps: 30,
+      hasPolishedVo: true,
+      buildAsset: (id, filename, proxyPath, _isStill, durFrames, fps = 30) => ({
+        id, filename, kind: "video", proxyPath, durationFrames: durFrames, sourceFps: fps, width: 540, height: 960,
+      }),
+    });
+    expect(built.liveBreakoutWindows).toHaveLength(1);
+    expect(doc.tracks.find((t) => t.id === "A1_LIVE")!.items).toHaveLength(1);
+    expect(doc.tracks.find((t) => t.id === "S1_SUBS")!.items).toHaveLength(1);
+    const storyA4 = doc.tracks.find((t) => t.id === "A4_SFX")!.items;
+    expect(storyA4).toHaveLength(1);
+    if (storyA4[0].type === "audio") {
+      expect(storyA4[0].gainDb).toBe(-25);
+    }
+  });
 });

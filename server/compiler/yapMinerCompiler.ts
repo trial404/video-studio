@@ -4,6 +4,7 @@ import { RAW_VIDEOS_ROOT } from "../config";
 import type { CleanShot, DayClipIndex, IndexedAsset } from "../../shared/clipIndexSchema";
 import { lintProject, type LintReport } from "../../shared/editorialLinter";
 import { createEmptyProject, type ProjectDocument, type SubtitleWord } from "../../shared/schema";
+import { attachHarvestedAmbienceBed } from "./referenceAudioHelper";
 
 export interface YapReelCompileResult {
   yapId: string;
@@ -72,6 +73,15 @@ export function compileYapTrialReels(
         sourceFps: fps,
         width: 540,
         height: 960,
+        ...(asset.transcriptWords?.length
+          ? {
+              transcriptWords: asset.transcriptWords.map((w) => ({
+                word: w.word,
+                start: w.start,
+                end: w.end,
+              })),
+            }
+          : {}),
       };
 
       const v1 = doc.tracks.find((t) => t.id === "V1_MAIN")!;
@@ -181,41 +191,66 @@ export function compileYapTrialReels(
           flushChunk();
         }
 
-        // Insert a 2.4s scenic B-roll cutaway on V2_OVERLAY over splice boundaries / spaced every ~6s
-        if (v2 && cutaways.length > 0 && tlCursorF >= lastCutawayEndF + Math.round(3.5 * fps) && durF >= Math.round(2.0 * fps)) {
-          const pick = cutaways[cutawayIdx % cutaways.length];
-          cutawayIdx++;
-          if (!doc.assets[pick.asset.assetId]) {
-            doc.assets[pick.asset.assetId] = {
-              id: pick.asset.assetId,
-              filename: pick.asset.filename,
-              kind: "video",
-              proxyPath: pick.asset.proxyPath,
-              durationFrames: Math.max(1, Math.round(pick.asset.durationSec * fps)),
-              sourceFps: fps,
-              width: 540,
-              height: 960,
-            };
+        // Insert 2.4s scenic B-roll cutaways on V2_OVERLAY at splice boundaries AND intra-span every ~6s
+        if (v2 && cutaways.length > 0 && durF >= Math.round(2.0 * fps)) {
+          const spanEndF = tlCursorF + durF;
+          const tailKeepFaceF = Math.round(1.5 * fps);
+          const spacingF = Math.round(6.0 * fps);
+          const minCutF = Math.round(2.0 * fps);
+          let nextCutStartF =
+            segIdx > 0 && tlCursorF >= lastCutawayEndF + Math.round(3.5 * fps)
+              ? Math.max(0, tlCursorF - Math.min(6, Math.floor(minCutF * 0.2)))
+              : Math.max(tlCursorF + Math.round(3.5 * fps), lastCutawayEndF + Math.round(3.5 * fps));
+
+          while (nextCutStartF + minCutF <= spanEndF - tailKeepFaceF) {
+            const pick = cutaways[cutawayIdx % cutaways.length];
+            cutawayIdx++;
+            if (!doc.assets[pick.asset.assetId]) {
+              doc.assets[pick.asset.assetId] = {
+                id: pick.asset.assetId,
+                filename: pick.asset.filename,
+                kind: "video",
+                proxyPath: pick.asset.proxyPath,
+                durationFrames: Math.max(1, Math.round(pick.asset.durationSec * fps)),
+                sourceFps: fps,
+                width: 540,
+                height: 960,
+              };
+            }
+            const availF = Math.max(15, Math.round((Math.min(pick.shot.cleanOutSec, pick.asset.durationSec) - pick.shot.cleanInSec) * fps));
+            const maxHereF = Math.max(minCutF, spanEndF - tailKeepFaceF - nextCutStartF);
+            const cutDurF = Math.min(availF, Math.min(maxHereF, Math.round(2.5 * fps)));
+            v2.items.push({
+              id: `v2_broll_${yap.yapId}_${cutawayIdx}`,
+              trackId: "V2_OVERLAY",
+              type: "video",
+              assetId: pick.asset.assetId,
+              startFrame: nextCutStartF,
+              durationInFrames: cutDurF,
+              trimBeforeFrames: Math.round(pick.shot.cleanInSec * fps),
+              playbackRate: 1,
+              transform: { scale: 1, xPct: 0, yPct: 0 },
+              whySelected:
+                segIdx > 0 && nextCutStartF <= tlCursorF
+                  ? "Scenic B-roll cutaway over Yap jump cut"
+                  : "Intra-span scenic B-roll cutaway (~6s rhythm)",
+            });
+            lastCutawayEndF = nextCutStartF + cutDurF;
+            nextCutStartF = lastCutawayEndF + spacingF;
           }
-          const availF = Math.max(15, Math.round((Math.min(pick.shot.cleanOutSec, pick.asset.durationSec) - pick.shot.cleanInSec) * fps));
-          const cutDurF = Math.min(availF, Math.min(durF, Math.round(2.5 * fps)));
-          const cutStartF = Math.max(0, tlCursorF - Math.min(6, Math.floor(cutDurF * 0.2)));
-          v2.items.push({
-            id: `v2_broll_${yap.yapId}_${cutawayIdx}`,
-            trackId: "V2_OVERLAY",
-            type: "video",
-            assetId: pick.asset.assetId,
-            startFrame: cutStartF,
-            durationInFrames: cutDurF,
-            trimBeforeFrames: Math.round(pick.shot.cleanInSec * fps),
-            playbackRate: 1,
-            transform: { scale: 1, xPct: 0, yPct: 0 },
-            whySelected: "Scenic B-roll cutaway over Yap jump cut",
-          });
-          lastCutawayEndF = cutStartF + cutDurF;
         }
 
         tlCursorF += durF;
+      });
+
+      // Continuous -28 dB harvested field/room-tone bed so ReCut splices never drop into dead digital silence
+      attachHarvestedAmbienceBed({
+        doc,
+        idx: index,
+        durationFrames: tlCursorF,
+        fps,
+        gainDb: -28,
+        itemId: `a4_yap_bed_${yap.yapId}`,
       });
 
       // Opening V3_TITLES hook card (first 2.8s)
