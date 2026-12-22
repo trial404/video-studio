@@ -427,6 +427,7 @@ def analyze_video_motion_and_faces(
     hist_series: List[np.ndarray] = []
     tilt_samples: List[float] = []
     metric_samples: List[Dict[str, Any]] = []
+    metric_series: List[Tuple[float, Dict[str, Any]]] = []
     cached_jpegs: List[Tuple[float, bytes]] = []
 
     frame_idx = 0
@@ -458,10 +459,12 @@ def analyze_video_motion_and_faces(
                 kw = min(540, fw)
                 kh = max(1, int(round(kw * fh / max(1, fw))))
                 small_kf = cv2.resize(frame, (kw, kh), interpolation=cv2.INTER_AREA) if kw < fw else frame
+                ts_kf = round(frame_idx / max(1.0, fps), 2)
                 ok_enc, buf = cv2.imencode(".jpg", small_kf, [int(cv2.IMWRITE_JPEG_QUALITY), 85])
                 if ok_enc:
-                    cached_jpegs.append((round(frame_idx / max(1.0, fps), 2), buf.tobytes()))
-            if need_metric:
+                    cached_jpegs.append((ts_kf, buf.tobytes()))
+                metric_series.append((ts_kf, _frame_visual_metrics(small_kf)))
+            if need_metric and not need_jpeg:
                 metric_samples.append(_frame_visual_metrics(frame))
             if not need_flow:
                 frame_idx += 1
@@ -630,19 +633,20 @@ def analyze_video_motion_and_faces(
     else:
         motion_class = "static_subject"
 
-    skin_ratio = round(float(np.median([m["skinRatio"] for m in metric_samples])), 4) if metric_samples else 0.0
-    focal_x = round(float(np.median([m["focalX"] for m in metric_samples])), 3) if metric_samples else 0.5
-    focal_y = round(float(np.median([m["focalY"] for m in metric_samples])), 3) if metric_samples else 0.45
-    cinematic_score = round(float(np.median([m["cinematicScore"] for m in metric_samples])), 1) if metric_samples else 50.0
-    mean_luma = float(np.median([m.get("meanLuma", 120.0) for m in metric_samples])) if metric_samples else 120.0
-    contrast = float(np.median([m.get("contrast", 40.0) for m in metric_samples])) if metric_samples else 40.0
-    mean_sat = float(np.median([m.get("meanSat", 50.0) for m in metric_samples])) if metric_samples else 50.0
-    top_bot_luma_diff = float(np.median([m.get("topBotLumaDiff", 30.0) for m in metric_samples])) if metric_samples else 30.0
-    upper_struct_lines = int(round(float(np.median([m.get("upperStructLines", 0) for m in metric_samples])))) if metric_samples else 0
-    top_lap_var = float(np.median([m.get("topLapVar", 500.0) for m in metric_samples])) if metric_samples else 500.0
-    bot_lap_var = float(np.median([m.get("botLapVar", 500.0) for m in metric_samples])) if metric_samples else 500.0
-    edge_center_ratio = float(np.median([m.get("edgeCenterRatio", 0.35) for m in metric_samples])) if metric_samples else 0.35
-    top_brights = [m["topThirdBrightness"] for m in metric_samples] or ["medium"]
+    all_metrics = [m for _, m in metric_series] if metric_series else metric_samples
+    skin_ratio = round(float(np.median([m["skinRatio"] for m in all_metrics])), 4) if all_metrics else 0.0
+    focal_x = round(float(np.median([m["focalX"] for m in all_metrics])), 3) if all_metrics else 0.5
+    focal_y = round(float(np.median([m["focalY"] for m in all_metrics])), 3) if all_metrics else 0.45
+    cinematic_score = round(float(np.median([m["cinematicScore"] for m in all_metrics])), 1) if all_metrics else 50.0
+    mean_luma = float(np.median([m.get("meanLuma", 120.0) for m in all_metrics])) if all_metrics else 120.0
+    contrast = float(np.median([m.get("contrast", 40.0) for m in all_metrics])) if all_metrics else 40.0
+    mean_sat = float(np.median([m.get("meanSat", 50.0) for m in all_metrics])) if all_metrics else 50.0
+    top_bot_luma_diff = float(np.median([m.get("topBotLumaDiff", 30.0) for m in all_metrics])) if all_metrics else 30.0
+    upper_struct_lines = int(round(float(np.median([m.get("upperStructLines", 0) for m in all_metrics])))) if all_metrics else 0
+    top_lap_var = float(np.median([m.get("topLapVar", 500.0) for m in all_metrics])) if all_metrics else 500.0
+    bot_lap_var = float(np.median([m.get("botLapVar", 500.0) for m in all_metrics])) if all_metrics else 500.0
+    edge_center_ratio = float(np.median([m.get("edgeCenterRatio", 0.35) for m in all_metrics])) if all_metrics else 0.35
+    top_brights = [m["topThirdBrightness"] for m in all_metrics] or ["medium"]
     top_bright = max(set(top_brights), key=top_brights.count)
 
     vision_has_face = any(b is not None for b in face_boxes)
@@ -686,6 +690,7 @@ def analyze_video_motion_and_faces(
         "medMag": med_mag,
         "medTopMag": float(np.median(top_mag_series[1:])) if len(top_mag_series) > 1 else 0.0,
         "medBotMag": float(np.median(bot_mag_series[1:])) if len(bot_mag_series) > 1 else 0.0,
+        "metricSeries": metric_series,
         "cachedJpegs": cached_jpegs,
         "confidenceFlag": confidence_flag,
         "visionHasFace": bool(vision_has_face),
@@ -1098,29 +1103,74 @@ def _carve_phone_native_atoms(
             if w_jerk >= 7.0:
                 max_hold = min(max_hold, 0.65)
 
-            eff_mag = max(w_mag, float(vis.get("medMag") or 0.0)) if quarantined_ratio >= 0.35 else w_mag
-            eff_top = float(vis.get("medTopMag") or st["topMag"]) if quarantined_ratio >= 0.35 else st["topMag"]
-            eff_bot = float(vis.get("medBotMag") or st["botMag"]) if quarantined_ratio >= 0.35 else st["botMag"]
+            m_series = vis.get("metricSeries") or []
+            if m_series:
+                win_ms = [m for ts, m in m_series if (w0 - 0.35) <= ts <= (w1 + 0.35)]
+                if not win_ms:
+                    mid_t = 0.5 * (w0 + w1)
+                    nearest = min(m_series, key=lambda pair: abs(pair[0] - mid_t))
+                    win_ms = [nearest[1]]
+                w_luma = float(np.median([m.get("meanLuma", 120.0) for m in win_ms]))
+                w_contrast = float(np.median([m.get("contrast", 40.0) for m in win_ms]))
+                w_sat = float(np.median([m.get("meanSat", 50.0) for m in win_ms]))
+                w_tb_diff = float(np.median([m.get("topBotLumaDiff", 30.0) for m in win_ms]))
+                w_ulines = int(round(float(np.median([m.get("upperStructLines", 0) for m in win_ms]))))
+                w_top_lap = float(np.median([m.get("topLapVar", 500.0) for m in win_ms]))
+                w_bot_lap = float(np.median([m.get("botLapVar", 500.0) for m in win_ms]))
+                w_cscore = round(float(np.median([m.get("cinematicScore", 50.0) for m in win_ms])), 1)
+                w_skin = float(np.median([m.get("skinRatio", 0.0) for m in win_ms]))
+                w_occ = max(float(m.get("cornerOcclusion", 0.0)) for m in win_ms)
+                w_fx = round(float(np.median([m.get("focalX", 0.5) for m in win_ms])), 3)
+                w_fy = round(float(np.median([m.get("focalY", 0.45) for m in win_ms])), 3)
+                w_tb_list = [m.get("topThirdBrightness", "medium") for m in win_ms]
+                w_top_bright = max(set(w_tb_list), key=w_tb_list.count)
+                if quarantined_ratio >= 0.35 and w_mag >= 0.85:
+                    eff_mag = max(w_mag, float(vis.get("medMag") or 0.0))
+                    eff_top = float(vis.get("medTopMag") or st["topMag"])
+                    eff_bot = float(vis.get("medBotMag") or st["botMag"])
+                    eff_jerk = max(w_jerk, clip_p90_jerk)
+                else:
+                    eff_mag, eff_top, eff_bot, eff_jerk = w_mag, st["topMag"], st["botMag"], w_jerk
+            else:
+                w_luma = float(vis.get("meanLuma") or 120.0)
+                w_contrast = float(vis.get("contrast") or 40.0)
+                w_sat = float(vis.get("meanSat") or 50.0)
+                w_tb_diff = float(vis.get("topBotLumaDiff") or 30.0)
+                w_ulines = int(vis.get("upperStructLines") or 0)
+                w_top_lap = float(vis.get("topLapVar") or 500.0)
+                w_bot_lap = float(vis.get("botLapVar") or 500.0)
+                w_cscore = float(vis["cinematicScore"])
+                w_skin = float(vis.get("skinRatio") or 0.0)
+                w_occ = 0.0
+                w_fx, w_fy = vis["focalX"], vis["focalY"]
+                w_top_bright = vis["topThirdBrightness"]
+                eff_mag = max(w_mag, float(vis.get("medMag") or 0.0)) if quarantined_ratio >= 0.35 else w_mag
+                eff_top = float(vis.get("medTopMag") or st["topMag"]) if quarantined_ratio >= 0.35 else st["topMag"]
+                eff_bot = float(vis.get("medBotMag") or st["botMag"]) if quarantined_ratio >= 0.35 else st["botMag"]
+                eff_jerk = max(w_jerk, clip_p90_jerk if quarantined_ratio >= 0.35 else 0.0)
+
             v_tier, junk_reason, shot_cscore = classify_ground_or_junk_shot(
                 has_face=bool(has_face or has_talking),
-                mean_luma=float(vis.get("meanLuma") or 120.0),
-                contrast=float(vis.get("contrast") or 40.0),
-                mean_sat=float(vis.get("meanSat") or 50.0),
-                top_bot_luma_diff=float(vis.get("topBotLumaDiff") or 30.0),
-                upper_struct_lines=int(vis.get("upperStructLines") or 0),
-                top_lap_var=float(vis.get("topLapVar") or 500.0),
-                bot_lap_var=float(vis.get("botLapVar") or 500.0),
+                mean_luma=w_luma,
+                contrast=w_contrast,
+                mean_sat=w_sat,
+                top_bot_luma_diff=w_tb_diff,
+                upper_struct_lines=w_ulines,
+                top_lap_var=w_top_lap,
+                bot_lap_var=w_bot_lap,
                 med_mag=eff_mag,
                 med_top_mag=eff_top,
                 med_bot_mag=eff_bot,
-                p90_jerk=max(w_jerk, clip_p90_jerk if quarantined_ratio >= 0.35 else 0.0),
+                p90_jerk=eff_jerk,
                 quarantined_ratio=quarantined_ratio,
-                base_score=float(vis["cinematicScore"]),
+                base_score=w_cscore,
+                skin_ratio=w_skin,
+                corner_occlusion=w_occ,
             )
 
             peak_sec = round(min(w1, max(w0, st["peakSec"])), 2)
-            fx = round(min(0.85, max(0.15, face_box["x"] + face_box["w"] * 0.5)), 3) if face_box else vis["focalX"]
-            fy = round(min(0.80, max(0.18, face_box["y"] + face_box["h"] * 0.45)), 3) if face_box else vis["focalY"]
+            fx = round(min(0.85, max(0.15, face_box["x"] + face_box["w"] * 0.5)), 3) if face_box else w_fx
+            fy = round(min(0.80, max(0.18, face_box["y"] + face_box["h"] * 0.45)), 3) if face_box else w_fy
 
             shot_obj: Dict[str, Any] = {
                 "selectId": f"{aid}_s00",
@@ -1145,7 +1195,7 @@ def _carve_phone_native_atoms(
                 "keywords": [motion_cls, atom_role, sc],
                 "focalX": fx,
                 "focalY": fy,
-                "topThirdBrightness": vis["topThirdBrightness"],
+                "topThirdBrightness": w_top_bright,
                 "cinematicScore": shot_cscore,
                 "confidenceFlag": conf_flag,
             }

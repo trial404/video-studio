@@ -166,6 +166,24 @@ def frame_visual_metrics(bgr: np.ndarray) -> Dict[str, Any]:
     mean_luma = float(np.mean(gray))
     contrast = float(np.std(gray))
     sat = float(np.mean(hsv[..., 1]))
+
+    ch, cw = max(8, int(sh * 0.20)), max(8, int(sw * 0.20))
+    corner_occlusion = 0.0
+    if mean_luma > 70.0:
+        for y0, y1, x0, x1 in (
+            (0, ch, 0, cw),
+            (0, ch, sw - cw, sw),
+            (sh - ch, sh, 0, cw),
+            (sh - ch, sh, sw - cw, sw),
+        ):
+            cg = gray[y0:y1, x0:x1]
+            ccr = ycrcb[y0:y1, x0:x1, 1]
+            clap = float(cv2.Laplacian(cg, cv2.CV_64F).var())
+            if clap < 30.0:
+                occ = float(np.mean((cg < 34) | ((ccr >= 140) & (clap < 25.0))))
+                if occ > corner_occlusion:
+                    corner_occlusion = occ
+
     cinematic_score = round(
         min(
             100.0,
@@ -192,6 +210,7 @@ def frame_visual_metrics(bgr: np.ndarray) -> Dict[str, Any]:
         "topLapVar": round(top_lap, 1),
         "botLapVar": round(bot_lap, 1),
         "edgeCenterRatio": round(edge_center_ratio, 3),
+        "cornerOcclusion": round(corner_occlusion, 3),
     }
 
 
@@ -211,8 +230,11 @@ def classify_ground_or_junk_shot(
     p90_jerk: float,
     quarantined_ratio: float,
     base_score: float,
+    skin_ratio: float = 0.0,
+    corner_occlusion: float = 0.0,
 ) -> Tuple[Optional[str], Optional[str], float]:
     """Return (visualTier, junkReason, adjustedCinematicScore) for deterministic junk shots."""
+    _ = corner_occlusion  # Surfaced as WARN_CORNER_CHECK in verify_audit_slots.py
     if mean_luma < 22.0 and contrast < 16.0:
         return "SKIP_FILLER", "lens_blocked_or_dark", round(min(base_score, 18.0), 1)
     if mean_luma > 238.0 and contrast < 14.0:
@@ -225,7 +247,7 @@ def classify_ground_or_junk_shot(
         moving_ground = (
             med_mag > 1.65
             and tb_mag_ratio > 0.74
-            and top_bot_luma_diff < 22.0
+            and (top_bot_luma_diff < 22.0 or (top_bot_luma_diff < 28.0 and top_lap_var > 900.0 and quarantined_ratio >= 0.35))
             and upper_struct_lines == 0
             and (p90_jerk >= 2.4 or quarantined_ratio >= 0.35 or mean_sat < 42.0)
         )
@@ -233,6 +255,7 @@ def classify_ground_or_junk_shot(
             upper_struct_lines == 0
             and top_bot_luma_diff < 13.0
             and mean_sat < 40.0
+            and skin_ratio < 0.18
             and uniform_high_micro_texture
         )
         if moving_ground or flat_grey_ground:
