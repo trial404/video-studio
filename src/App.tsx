@@ -31,6 +31,7 @@ import { ActivityDrawer } from "./components/ActivityDrawer";
 export function App() {
   const activeTab = useStudioStore((s) => s.activeTab);
   const oricoMounted = useStudioStore((s) => s.oricoMounted);
+  const rawDriveLabel = useStudioStore((s) => s.rawDriveLabel);
   const sseConnected = useStudioStore((s) => s.sseConnected);
   const projects = useStudioStore((s) => s.projects);
   const availableDays = useStudioStore((s) => s.availableDays);
@@ -369,7 +370,7 @@ export function App() {
           </div>
         </div>
 
-        {/* Right: Senior Editor Audit (E), Fast Scrub Toggle, ORICO Status, Export Buttons */}
+        {/* Right: Senior Editor Audit (E), Fast Scrub Toggle, Raw Drive Status, Export Buttons */}
         <div className="flex items-center gap-1.5">
           <button
             onClick={() => {
@@ -408,8 +409,8 @@ export function App() {
           <div
             title={
               oricoMounted
-                ? "/Volumes/ORICO SSD Mounted — 4K/48kHz Masters Ready"
-                : "/Volumes/ORICO Unmounted — Proxy Fallback Mode"
+                ? `${rawDriveLabel} Drive Mounted — 4K/48kHz Masters Ready`
+                : `${rawDriveLabel} Drive Unmounted — Proxy Fallback Mode`
             }
             className={`px-2 py-1 rounded border text-[10px] font-mono flex items-center gap-1 ${
               oricoMounted
@@ -418,7 +419,7 @@ export function App() {
             }`}
           >
             <HardDrive className="w-3 h-3" />
-            <span className="hidden lg:inline">ORICO</span>
+            <span className="hidden lg:inline">{rawDriveLabel}</span>
           </div>
 
           {/* Active Jobs & Compute Telemetry Pill */}
@@ -536,7 +537,7 @@ export function App() {
             <button
               onClick={() => void runJob("render-video", { mode: "master", dualStemTrendingExport: dualStemExport })}
               disabled={!project}
-              title="Render 1080×1920 ORICO Rec.709 Master MP4"
+              title={`Render 1080×1920 ${rawDriveLabel} Rec.709 Master MP4`}
               className="px-2.5 py-1 rounded bg-studio-marigold hover:bg-amber-400 text-black font-semibold text-[11px] flex items-center gap-1 disabled:opacity-40"
             >
               <Download className="w-3 h-3" /> Export 1080p

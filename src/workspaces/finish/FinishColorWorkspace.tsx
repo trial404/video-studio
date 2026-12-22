@@ -64,6 +64,7 @@ function fmtTime(sec: number): string {
 
 export const FinishColorWorkspace: React.FC<{ isActive: boolean }> = ({ isActive }) => {
   const project = useStudioStore((s) => s.project);
+  const rawDriveLabel = useStudioStore((s) => s.rawDriveLabel);
   const selectedItemId = useStudioStore((s) => s.selectedItemId);
   const applyOps = useStudioStore((s) => s.applyOps);
   const setActiveTab = useStudioStore((s) => s.setActiveTab);
@@ -972,7 +973,7 @@ export const FinishColorWorkspace: React.FC<{ isActive: boolean }> = ({ isActive
               }`}
             >
               <HardDrive className="w-3 h-3" />
-              {conformData.oricoCount}/{conformData.clips.length} ORICO 1080p
+              {conformData.oricoCount}/{conformData.clips.length} {rawDriveLabel} 1080p
             </span>
           )}
         </div>

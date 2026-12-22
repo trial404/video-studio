@@ -12,12 +12,11 @@ import type {
   ProjectDocument,
   VideoClipItem,
 } from "../shared/schema";
-import { isOricoMounted, projectStore } from "./projectStore";
+import { isRawDriveMounted, projectStore } from "./projectStore";
 import { ALLOWED_MEDIA_ROOTS, RAW_VIDEOS_ROOT, REPO_ROOT } from "./config";
 
 export type { FinishClipInfo, FinishConformResult };
 
-const ORICO_VIDEOS_ROOT = RAW_VIDEOS_ROOT;
 const FINISH_CACHE_ROOT = path.join(REPO_ROOT, "data", "cache", "finish");
 const VISION_MASKER_SWIFT = path.join(REPO_ROOT, "python", "vision_masker.swift");
 const VISION_MASKER_BIN = path.join(REPO_ROOT, "data", "cache", "vision_masker");
@@ -34,20 +33,29 @@ function inferDayNameFromProxy(proxyPath: string): string | null {
   return m ? m[1] : null;
 }
 
-function resolveOricoOriginal(
+function resolveRawOriginal(
   doc: ProjectDocument,
   asset: MediaAsset,
   isPhoto: boolean
 ): { path: string; sourceKind: "orico_1080p" | "proxy_fallback" } {
-  if (asset.masterPath && fs.existsSync(asset.masterPath)) {
+  if (asset.masterPath && fs.existsSync(asset.masterPath) && !asset.masterPath.startsWith("/Volumes/ORICO/")) {
     return { path: asset.masterPath, sourceKind: "orico_1080p" };
   }
 
   const candidateDirs: string[] = [];
   const inferredDay = inferDayNameFromProxy(asset.proxyPath || "");
-  if (inferredDay) candidateDirs.push(path.join(ORICO_VIDEOS_ROOT, inferredDay));
-  if (doc.meta.rawDayFolder) candidateDirs.push(doc.meta.rawDayFolder);
-  if (doc.meta.dayFolder) candidateDirs.push(path.join(ORICO_VIDEOS_ROOT, path.basename(doc.meta.dayFolder)));
+  if (inferredDay) candidateDirs.push(path.join(RAW_VIDEOS_ROOT, inferredDay));
+  if (doc.meta.rawDayFolder) {
+    if (doc.meta.rawDayFolder.startsWith("/Volumes/ORICO/")) {
+      candidateDirs.push(path.join(RAW_VIDEOS_ROOT, path.basename(doc.meta.rawDayFolder)));
+    } else {
+      candidateDirs.push(doc.meta.rawDayFolder);
+    }
+  }
+  if (doc.meta.dayFolder) candidateDirs.push(path.join(RAW_VIDEOS_ROOT, path.basename(doc.meta.dayFolder)));
+  if (asset.masterPath && asset.masterPath.startsWith("/Volumes/ORICO/")) {
+    candidateDirs.push(path.join(RAW_VIDEOS_ROOT, path.basename(path.dirname(asset.masterPath))));
+  }
 
   const stem = path.parse(asset.filename || path.basename(asset.proxyPath || "")).name;
   const exts = isPhoto
@@ -216,7 +224,7 @@ export async function conformLockedCutForFinish(
       throw new Error(`Missing asset ${item.assetId} for clip ${item.id}`);
     }
     const isPhoto = item.type === "photo";
-    const resolved = resolveOricoOriginal(doc, asset, isPhoto);
+    const resolved = resolveRawOriginal(doc, asset, isPhoto);
     const stat = fs.existsSync(resolved.path) ? fs.statSync(resolved.path) : null;
     const trimBefore = item.type === "video" ? item.trimBeforeFrames ?? 0 : 0;
     const midSec = (trimBefore + Math.floor(item.durationInFrames * 0.5)) / fps;
@@ -325,7 +333,7 @@ export async function conformLockedCutForFinish(
   return {
     ok: true,
     projectId: doc.projectId,
-    oricoMounted: isOricoMounted(),
+    oricoMounted: isRawDriveMounted(),
     oricoCount: clips.filter((c) => c.sourceKind === "orico_1080p").length,
     proxyFallbackCount: clips.filter((c) => c.sourceKind === "proxy_fallback").length,
     clips,
@@ -354,7 +362,7 @@ export async function conformSingleClipForFinish(
   const fps = doc.meta.fps || 30;
   const width = doc.meta.width || 1080;
   const height = doc.meta.height || 1920;
-  const resolved = resolveOricoOriginal(doc, asset, false);
+  const resolved = resolveRawOriginal(doc, asset, false);
   const stat = fs.existsSync(resolved.path) ? fs.statSync(resolved.path) : null;
   const trimBefore = item.trimBeforeFrames ?? 0;
   const vf = buildCropVf(item, doc, width, height);

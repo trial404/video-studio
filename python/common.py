@@ -58,8 +58,13 @@ AUDIO_SFX_DIR = PERSONAL_BRAND_MEDIA / "audio" / "sound-design"
 REFERENCE_VAULT_DIR = _env_path("VIDEO_STUDIO_REFS_ROOT", PERSONAL_BRAND_MEDIA / "references")
 SOUND_BANK_DIR = _env_path("VIDEO_STUDIO_SOUND_BANK_ROOT", PERSONAL_BRAND_MEDIA / "sound-bank" / "harvested")
 
-ORICO_VOLUME_DIR = _env_path("VIDEO_STUDIO_RAW_VOLUME", "/Volumes/EXTERNAL_SSD")
-ORICO_VIDEOS_DIR = _env_path("VIDEO_STUDIO_RAW_ROOT", ORICO_VOLUME_DIR / "videos")
+RAW_VOLUME_DIR = _env_path("VIDEO_STUDIO_RAW_VOLUME", "/Volumes/EXTERNAL_SSD")
+RAW_VIDEOS_DIR = _env_path("VIDEO_STUDIO_RAW_ROOT", RAW_VOLUME_DIR / "videos")
+_vol_match = re.match(r"^/Volumes/([^/]+)", str(RAW_VOLUME_DIR))
+RAW_DRIVE_LABEL = _vol_match.group(1) if _vol_match else (RAW_VOLUME_DIR.name or "Raw Drive")
+# Backward-compatible aliases
+ORICO_VOLUME_DIR = RAW_VOLUME_DIR
+ORICO_VIDEOS_DIR = RAW_VIDEOS_DIR
 DEMUCS_PYTHON = _env_path("VIDEO_STUDIO_DEMUCS_PYTHON", Path.home() / ".local" / "pipx" / "venvs" / "demucs" / "bin" / "python")
 
 
@@ -236,18 +241,28 @@ def day_folder_to_raw_day(day_folder: str) -> str:
     return day_folder
 
 
-def is_orico_mounted() -> bool:
+def is_raw_drive_mounted() -> bool:
     try:
-        return ORICO_VIDEOS_DIR.exists() and ORICO_VIDEOS_DIR.is_dir()
+        return RAW_VIDEOS_DIR.exists() and RAW_VIDEOS_DIR.is_dir()
     except OSError:
         return False
 
 
-def resolve_orico_media(raw_day_folder: str, filename: str, is_photo: bool = False) -> Optional[Path]:
-    """Resolve an ORICO master file path if mounted and readable."""
+is_orico_mounted = is_raw_drive_mounted
+
+
+def resolve_raw_media(raw_day_folder: str, filename: str, is_photo: bool = False) -> Optional[Path]:
+    """Resolve a full-resolution raw master file path from VIDEO_STUDIO_RAW_ROOT (remapping legacy /Volumes/ORICO paths)."""
     if not raw_day_folder or not filename:
         return None
-    base = ORICO_VIDEOS_DIR / raw_day_folder
+    raw_p = Path(raw_day_folder)
+    if raw_p.is_absolute():
+        if str(raw_p).startswith("/Volumes/ORICO/") or not raw_p.exists():
+            base = RAW_VIDEOS_DIR / raw_p.name
+        else:
+            base = raw_p
+    else:
+        base = RAW_VIDEOS_DIR / raw_day_folder
     candidates: List[Path] = []
     if is_photo:
         candidates.extend([base / "photos" / filename, base / filename])
@@ -263,6 +278,9 @@ def resolve_orico_media(raw_day_folder: str, filename: str, is_photo: bool = Fal
         except OSError:
             continue
     return None
+
+
+resolve_orico_media = resolve_raw_media
 
 
 def resolve_proxy_media(raw_day_folder: str, filename: str) -> Optional[Path]:
@@ -294,19 +312,23 @@ def resolve_best_audio_source(
     raw_day_folder: Optional[str] = None,
     filename: Optional[str] = None,
 ) -> Tuple[str, bool]:
-    """Return (resolved_path, is_master_audio). Prefers ORICO 48kHz master, falls back cleanly to proxy."""
+    """Return (resolved_path, is_master_audio). Prefers full-res raw drive 48kHz master, falls back cleanly to proxy."""
     if master_path:
         try:
             p = Path(master_path)
-            if p.exists() and p.is_file():
+            if p.exists() and p.is_file() and not str(p).startswith("/Volumes/ORICO/"):
                 return str(p), True
+            if str(p).startswith("/Volumes/ORICO/"):
+                remapped = resolve_raw_media(p.parent.name, p.name, is_photo=False)
+                if remapped is not None:
+                    return str(remapped), True
         except OSError:
             pass
 
     if raw_day_folder and filename:
-        orico = resolve_orico_media(raw_day_folder, filename, is_photo=False)
-        if orico is not None:
-            return str(orico), True
+        raw_master = resolve_raw_media(raw_day_folder, filename, is_photo=False)
+        if raw_master is not None:
+            return str(raw_master), True
 
     if proxy_path:
         p = Path(proxy_path)

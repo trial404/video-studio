@@ -4,7 +4,7 @@ import { DayClipIndexSchema, type CleanShot, type DayClipIndex } from "../shared
 import { runEphemeralAgent, type AgentProviderPref } from "./agentRunner";
 import { appendTokenLedgerEntry } from "./dayAuditStore";
 import { jobManager, type JobRecord, type JobRunContext } from "./jobManager";
-import { ORICO_ROOT } from "./projectStore";
+import { RAW_VIDEOS_ROOT } from "./config";
 import { upsertYapProposalProject } from "./proposalSyncService";
 import { runPythonJob } from "./pythonBridge";
 import { buildRenderStages, renderProjectVideo } from "./remotionRenderer";
@@ -47,9 +47,9 @@ function resolvePhotosFolder(dir: string): string | undefined {
     return localPhotos;
   }
   const dayName = path.basename(dir);
-  const oricoPhotos = path.join(ORICO_ROOT, "videos", dayName, "photos");
-  if (fs.existsSync(oricoPhotos) && fs.statSync(oricoPhotos).isDirectory()) {
-    return oricoPhotos;
+  const rawPhotos = path.join(RAW_VIDEOS_ROOT, dayName, "photos");
+  if (fs.existsSync(rawPhotos) && fs.statSync(rawPhotos).isDirectory()) {
+    return rawPhotos;
   }
   return undefined;
 }

@@ -509,19 +509,23 @@ describe("Phase 2 DayAudit contract, token ledger & no-silent-Codex guard", () =
           "import json, sys",
           `sys.path.insert(0, ${JSON.stringify(path.join(repoRoot, "python"))})`,
           "from fast_renderer import resolve_true_master_source",
-          `asset = {'filename': 'IMG_6827.mp4', 'proxyPath': ${JSON.stringify(oct9ProxyFile)}}`,
-          `p = resolve_true_master_source(asset, ${JSON.stringify(oct9ProxyDir)}, ${JSON.stringify(oct9ProxyDir)}, False)`,
-          "print(json.dumps({'resolved': str(p) if p else None}))",
+          "from common import resolve_raw_media",
+          `asset = {'filename': 'IMG_6827.mp4', 'proxyPath': ${JSON.stringify(oct9ProxyFile)}, 'masterPath': '/Volumes/ORICO/hrp/videos/oct 9/IMG_6827.MOV'}`,
+          `p = resolve_true_master_source(asset, '/Volumes/ORICO/hrp/videos/oct 9', ${JSON.stringify(oct9ProxyDir)}, False)`,
+          "p2 = resolve_raw_media('/Volumes/ORICO/hrp/videos/oct 9', 'IMG_6827.mp4', is_photo=False)",
+          "print(json.dumps({'resolved': str(p) if p else None, 'remapped': str(p2) if p2 else None}))",
         ].join("\n"),
       ],
       { encoding: "utf-8" }
     );
-    const resolved = JSON.parse(pyOut.trim()).resolved as string | null;
+    const parsedOut = JSON.parse(pyOut.trim()) as { resolved: string | null; remapped: string | null };
     if (fs.existsSync(oct9MasterFile)) {
-      expect(resolved).toBe(oct9MasterFile);
+      expect(parsedOut.resolved).toBe(oct9MasterFile);
+      expect(parsedOut.remapped).toBe(oct9MasterFile);
     } else {
-      // Even when external raw SSD is unmounted, NEVER silently resolve a 540p file inside /hrp-proxies/
-      expect(resolved).toBeNull();
+      // Even when external raw drive is unmounted, NEVER silently resolve a 540p file inside /hrp-proxies/
+      expect(parsedOut.resolved).toBeNull();
+      expect(parsedOut.remapped).toBeNull();
     }
   });
 

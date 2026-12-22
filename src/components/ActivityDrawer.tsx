@@ -379,6 +379,7 @@ export const ActivityDrawer: React.FC = () => {
   const telemetry = useStudioStore((s) => s.telemetry);
   const cpuHistory = useStudioStore((s) => s.cpuHistory);
   const oricoMounted = useStudioStore((s) => s.oricoMounted);
+  const rawDriveLabel = useStudioStore((s) => s.rawDriveLabel);
   const agentActivity = useStudioStore((s) => s.agentActivity);
   const refreshJobs = useStudioStore((s) => s.refreshJobs);
   const refreshActivity = useStudioStore((s) => s.refreshActivity);
@@ -546,11 +547,11 @@ export const ActivityDrawer: React.FC = () => {
             )}
           </div>
 
-          {/* ORICO + SSD Conform Cache */}
+          {/* External Raw Drive + SSD Conform Cache */}
           <div className="pt-2 border-t border-studio-border/70 space-y-2">
             <div className="flex items-center justify-between text-[10px]">
               <span className="text-slate-400 flex items-center gap-1">
-                <HardDrive className="w-3 h-3" /> ORICO SSD
+                <HardDrive className="w-3 h-3" /> {rawDriveLabel} Drive
               </span>
               <span
                 className={`font-mono px-1.5 py-0.5 rounded ${

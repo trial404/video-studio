@@ -11,7 +11,8 @@ import {
 } from "@remotion/renderer";
 import type { ProjectDocument } from "../shared/schema";
 import { REPO_ROOT, runPythonJob } from "./pythonBridge";
-import { isOricoMounted } from "./projectStore";
+import { RAW_DRIVE_LABEL, RAW_VOLUME_ROOT } from "./config";
+import { isRawDriveMounted } from "./projectStore";
 import {
   JobCancelledError,
   jobManager,
@@ -276,7 +277,7 @@ export async function renderProjectVideo(
     const inputProps9x16: Record<string, unknown> = {
       project,
       mediaBaseUrl: MEDIA_BASE_URL,
-      renderMode: isOricoMounted() ? "master" : "proxy",
+      renderMode: isRawDriveMounted() ? "master" : "proxy",
       fastPreview: false,
       masterMixUrl: undefined,
       aspectRatio: "9:16",
@@ -353,12 +354,12 @@ export async function renderProjectVideo(
   }
 
   // 1. SSD Conform Stage (master mode)
-  // On VideoToolbox fast-path, fast_renderer.py decodes + HDR-tonemaps directly from ORICO (or graded clips) in 1 pass.
+  // On VideoToolbox fast-path, fast_renderer.py decodes + HDR-tonemaps directly from raw originals (or graded clips) in 1 pass.
   // Only run Stage 1 SSD Conform for the Remotion Chrome fallback path.
   if (renderMode === "master") {
-    if (!isOricoMounted() && !params.allowProxyFallback && gradedReadyCount === 0) {
+    if (!isRawDriveMounted() && !params.allowProxyFallback && gradedReadyCount === 0) {
       throw new Error(
-        "/Volumes/ORICO is not mounted. Mount the ORICO SSD for 1080p Master Export, ingest an FCP Color Strip, or pass allowProxyFallback: true."
+        `${RAW_VOLUME_ROOT} (${RAW_DRIVE_LABEL}) is not mounted. Mount the ${RAW_DRIVE_LABEL} drive for 1080p Master Export, ingest an FCP Color Strip, or pass allowProxyFallback: true.`
       );
     }
     if (useFastPath) {
@@ -367,11 +368,11 @@ export async function renderProjectVideo(
         gradedReadyCount > 0 ? "done" : "skipped",
         gradedReadyCount > 0
           ? `Using ${gradedReadyCount} FCP-graded clips -> VideoToolbox`
-          : "Direct 1-pass ORICO -> VideoToolbox"
+          : `Direct 1-pass ${RAW_DRIVE_LABEL} -> VideoToolbox`
       );
     } else {
       jobCtx?.setStageStatus("conform", "running", "Starting 4x parallel SSD staging");
-      jobCtx?.update({ pct: 5, stage: "SSD Conform (ORICO -> local SSD)" });
+      jobCtx?.update({ pct: 5, stage: `SSD Conform (${RAW_DRIVE_LABEL} -> local SSD)` });
 
       const conformRes = await runPythonJob<{
         conformedByClipId?: Record<string, ConformedClipEntry>;

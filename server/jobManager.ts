@@ -4,7 +4,8 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { sseBus } from "./sseBus";
-import { isOricoMounted } from "./projectStore";
+import { RAW_DRIVE_LABEL } from "./config";
+import { isRawDriveMounted } from "./projectStore";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, "..");
@@ -79,6 +80,8 @@ export interface ComputeTelemetry {
   activeJobCount: number;
   activeProcesses: ActiveProcessEntry[];
   oricoMounted: boolean;
+  rawDriveMounted: boolean;
+  rawDriveLabel: string;
   conformCacheMb: number;
   autoPurgeConformAfterMaster: boolean;
   ts: number;
@@ -633,7 +636,9 @@ class JobManager {
       activeEngine,
       activeJobCount: running.length,
       activeProcesses: this.activeProcesses,
-      oricoMounted: isOricoMounted(),
+      oricoMounted: isRawDriveMounted(),
+      rawDriveMounted: isRawDriveMounted(),
+      rawDriveLabel: RAW_DRIVE_LABEL,
       conformCacheMb,
       autoPurgeConformAfterMaster: this.autoPurgeConformAfterMaster,
       ts: Date.now(),

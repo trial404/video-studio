@@ -53,6 +53,10 @@ export const IG_REFS_ROOT = envPath(
 );
 export const RAW_VOLUME_ROOT = envPath("VIDEO_STUDIO_RAW_VOLUME", "/Volumes/EXTERNAL_SSD");
 export const RAW_VIDEOS_ROOT = envPath("VIDEO_STUDIO_RAW_ROOT", path.join(RAW_VOLUME_ROOT, "videos"));
+export const RAW_DRIVE_LABEL = (() => {
+  const m = /^\/Volumes\/([^/]+)/i.exec(RAW_VOLUME_ROOT);
+  return m ? m[1] : path.basename(RAW_VOLUME_ROOT) || "Raw Drive";
+})();
 export const SOUND_BANK_ROOT = envPath(
   "VIDEO_STUDIO_SOUND_BANK_ROOT",
   path.join(MEDIA_ROOT, "sound-bank", "harvested")

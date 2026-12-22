@@ -15,7 +15,7 @@ from typing import Any, Dict, List, Optional, Set, Tuple
 from common import (
     HRP_EDITS_DIR,
     HRP_PROXIES_DIR,
-    ORICO_VIDEOS_DIR,
+    RAW_VIDEOS_DIR,
     build_cli_parser,
     day_folder_to_raw_day,
     emit_error,
@@ -23,8 +23,8 @@ from common import (
     emit_result,
     parse_json_args,
     probe_media_summary,
-    resolve_orico_media,
     resolve_proxy_media,
+    resolve_raw_media,
     sec_to_frames,
 )
 
@@ -201,7 +201,7 @@ def make_asset_id(kind: str, filename: str) -> str:
 
 
 def scan_photos(day_dir: Path, raw_day_folder: str, shot_log: Dict[str, Any]) -> Dict[str, Dict[str, Any]]:
-    """Load photos from _audit/photos_manifest.json or scan proxy/ORICO directories."""
+    """Load photos from _audit/photos_manifest.json or scan proxy/raw-drive directories."""
     assets: Dict[str, Dict[str, Any]] = {}
     photos_manifest_path = day_dir / "_audit" / "photos_manifest.json"
     entries: List[Dict[str, Any]] = []
@@ -212,7 +212,7 @@ def scan_photos(day_dir: Path, raw_day_folder: str, shot_log: Dict[str, Any]) ->
         for scan_dir in (
             HRP_PROXIES_DIR / raw_day_folder,
             HRP_PROXIES_DIR / raw_day_folder / "photos",
-            ORICO_VIDEOS_DIR / raw_day_folder / "photos",
+            RAW_VIDEOS_DIR / raw_day_folder / "photos",
         ):
             try:
                 if scan_dir.exists() and scan_dir.is_dir():
@@ -233,8 +233,8 @@ def scan_photos(day_dir: Path, raw_day_folder: str, shot_log: Dict[str, Any]) ->
 
         master_path = entry.get("path")
         if not master_path:
-            orico_p = resolve_orico_media(raw_day_folder, fname, is_photo=True)
-            master_path = str(orico_p) if orico_p else str(ORICO_VIDEOS_DIR / raw_day_folder / "photos" / fname)
+            raw_p = resolve_raw_media(raw_day_folder, fname, is_photo=True)
+            master_path = str(raw_p) if raw_p else str(RAW_VIDEOS_DIR / raw_day_folder / "photos" / fname)
 
         proxy_p = resolve_proxy_media(raw_day_folder, fname)
         proxy_path = str(proxy_p) if proxy_p else master_path
@@ -320,8 +320,8 @@ def ingest_day(day_folder: str, fps: int = 24, raw_day_folder: Optional[str] = N
             if resolved_proxy:
                 proxy_path = str(resolved_proxy)
 
-        orico_path = resolve_orico_media(raw_day, fname, is_photo=False)
-        master_path = str(orico_path) if orico_path else str(ORICO_VIDEOS_DIR / raw_day / fname)
+        raw_path = resolve_raw_media(raw_day, fname, is_photo=False)
+        master_path = str(raw_path) if raw_path else str(RAW_VIDEOS_DIR / raw_day / fname)
 
         duration_s = float(item.get("duration") or 0.0)
         width = int(item.get("width") or 360)

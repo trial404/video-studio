@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""ORICO HDR->Rec.709 master conform, speed-ramp baker, and Rec.709 MP4 finalizer + audit strips."""
+"""Full-res raw drive HDR->Rec.709 master conform, speed-ramp baker, and Rec.709 MP4 finalizer + audit strips."""
 
 from __future__ import annotations
 
@@ -19,6 +19,8 @@ import numpy as np
 from PIL import Image, ImageDraw
 
 from common import (
+    RAW_DRIVE_LABEL,
+    RAW_VOLUME_DIR,
     build_cli_parser,
     emit_error,
     emit_progress,
@@ -26,10 +28,10 @@ from common import (
     ensure_cache_dir,
     file_signature,
     frames_to_sec,
-    is_orico_mounted,
+    is_raw_drive_mounted,
     parse_json_args,
     probe_media_summary,
-    resolve_orico_media,
+    resolve_raw_media,
     sha256_key,
 )
 
@@ -293,17 +295,17 @@ def cmd_conform_timeline(jargs: Dict[str, Any]) -> Dict[str, Any]:
             except OSError:
                 pass
         if src_path is None and raw_day and fname:
-            src_path = resolve_orico_media(raw_day, fname, is_photo=False)
+            src_path = resolve_raw_media(raw_day, fname, is_photo=False)
 
         used_master = src_path is not None
         if src_path is None:
             if allow_proxy_fallback and asset.get("proxyPath") and Path(asset["proxyPath"]).exists():
                 src_path = Path(asset["proxyPath"])
             else:
-                mounted = is_orico_mounted()
+                mounted = is_raw_drive_mounted()
                 raise RuntimeError(
-                    f"ORICO master file unavailable for {fname} (ORICO mounted={mounted}). "
-                    f"Mount /Volumes/ORICO or export in Proxy mode."
+                    f"{RAW_DRIVE_LABEL} master file unavailable for {fname} (mounted={mounted}). "
+                    f"Mount {RAW_VOLUME_DIR} or export in Proxy mode."
                 )
 
         ck = sha256_key("conform_v1", file_signature(src_path), w["winStartFrame"], w["winDurFrames"], fps, width, height)

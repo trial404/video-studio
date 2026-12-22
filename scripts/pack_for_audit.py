@@ -166,6 +166,8 @@ def sanitize_personal_paths(text: str) -> str:
     text = re.sub(r"/Users/[A-Za-z0-9._-]+/Desktop/Personal-brand/media", "$VIDEO_STUDIO_MEDIA_ROOT", text)
     text = re.sub(r"/Users/[A-Za-z0-9._-]+/dev/video-studio", "$REPO_ROOT", text)
     text = re.sub(r"/Users/[A-Za-z0-9._-]+/", "$HOME/", text)
+    text = text.replace("/Volumes/WDBlack 1tb/hrp/videos", "$VIDEO_STUDIO_RAW_ROOT")
+    text = text.replace("/Volumes/WDBlack 1tb/hrp", "$VIDEO_STUDIO_RAW_VOLUME")
     text = text.replace("/Volumes/ORICO/hrp/videos", "$VIDEO_STUDIO_RAW_ROOT")
     text = text.replace("/Volumes/ORICO/hrp", "$VIDEO_STUDIO_RAW_VOLUME")
     return text

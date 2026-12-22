@@ -106,6 +106,8 @@ export interface ComputeTelemetry {
   activeJobCount: number;
   activeProcesses?: ActiveProcessEntry[];
   oricoMounted: boolean;
+  rawDriveMounted?: boolean;
+  rawDriveLabel?: string;
   conformCacheMb: number;
   autoPurgeConformAfterMaster: boolean;
   ts: number;
@@ -152,6 +154,7 @@ export interface HistoryMeta {
 interface StudioState {
   activeTab: WorkspaceTab;
   oricoMounted: boolean;
+  rawDriveLabel: string;
   sseConnected: boolean;
   loading: boolean;
   error: string | null;
@@ -306,6 +309,7 @@ export function findItemById(project: ProjectDocument | null, itemId: string | n
 export const useStudioStore = create<StudioState>((set, get) => ({
   activeTab: "editor",
   oricoMounted: false,
+  rawDriveLabel: "Raw Drive",
   sseConnected: false,
   loading: false,
   error: null,
@@ -708,7 +712,8 @@ export const useStudioStore = create<StudioState>((set, get) => ({
               set((s) => ({
                 telemetry: tel,
                 cpuHistory: [...s.cpuHistory, Number(tel.cpuPct ?? 0)].slice(-24),
-                oricoMounted: Boolean(tel.oricoMounted),
+                oricoMounted: Boolean(tel.rawDriveMounted ?? tel.oricoMounted),
+                rawDriveLabel: tel.rawDriveLabel || s.rawDriveLabel,
               }));
             } else if (type === "activity_event") {
               const ev = payload as unknown as AgentActivityEntry;
@@ -721,7 +726,13 @@ export const useStudioStore = create<StudioState>((set, get) => ({
             } else if (type === "projects_changed") {
               void get().refreshProjects();
             } else if (type === "orico_status") {
-              set({ oricoMounted: Boolean(payload.oricoMounted ?? payload.mounted) });
+              set((s) => ({
+                oricoMounted: Boolean(payload.rawDriveMounted ?? payload.oricoMounted ?? payload.mounted),
+                rawDriveLabel:
+                  typeof payload.rawDriveLabel === "string" && payload.rawDriveLabel
+                    ? payload.rawDriveLabel
+                    : s.rawDriveLabel,
+              }));
             } else if (type === "lock_changed") {
               const items = Array.isArray(payload.lockedItemIds)
                 ? (payload.lockedItemIds as string[])
@@ -761,10 +772,11 @@ export const useStudioStore = create<StudioState>((set, get) => ({
     try {
       const res = await fetch("/api/health");
       if (!res.ok) return;
-      const data = (await res.json()) as { oricoMounted?: boolean };
-      set({
-        oricoMounted: Boolean(data.oricoMounted),
-      });
+      const data = (await res.json()) as { oricoMounted?: boolean; rawDriveMounted?: boolean; rawDriveLabel?: string };
+      set((s) => ({
+        oricoMounted: Boolean(data.rawDriveMounted ?? data.oricoMounted),
+        rawDriveLabel: data.rawDriveLabel || s.rawDriveLabel,
+      }));
     } catch {
       // backend offline
     }
@@ -1070,7 +1082,10 @@ export const useStudioStore = create<StudioState>((set, get) => ({
             ? [...s.cpuHistory, Number(data.telemetry.cpuPct ?? 0)].slice(-24)
             : s.cpuHistory,
         oricoMounted:
-          data.telemetry !== undefined ? Boolean(data.telemetry.oricoMounted) : s.oricoMounted,
+          data.telemetry !== undefined
+            ? Boolean(data.telemetry.rawDriveMounted ?? data.telemetry.oricoMounted)
+            : s.oricoMounted,
+        rawDriveLabel: data.telemetry?.rawDriveLabel || s.rawDriveLabel,
       }));
     } catch {
       // ignore

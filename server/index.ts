@@ -25,11 +25,11 @@ import {
 import { secToFrames } from "../shared/frameMath";
 import {
   REFERENCES_ROOT,
-  isOricoMounted,
+  isRawDriveMounted,
   projectStore,
 } from "./projectStore";
 import { sseBus } from "./sseBus";
-import { ALLOWED_REVEAL_ROOTS, PROXIES_ROOT } from "./config";
+import { ALLOWED_REVEAL_ROOTS, PROXIES_ROOT, RAW_DRIVE_LABEL } from "./config";
 import { handleMediaRequest } from "./mediaServer";
 import { REPO_ROOT, runPythonJob } from "./pythonBridge";
 import { jobManager, purgeConformCache, type JobStatus } from "./jobManager";
@@ -399,9 +399,12 @@ async function router(req: IncomingMessage, res: ServerResponse): Promise<void> 
   try {
     // Health
     if (method === "GET" && pathname === "/api/health") {
+      const mounted = isRawDriveMounted();
       sendJson(res, 200, {
         ok: true,
-        oricoMounted: isOricoMounted(),
+        oricoMounted: mounted,
+        rawDriveMounted: mounted,
+        rawDriveLabel: RAW_DRIVE_LABEL,
       });
       return;
     }
@@ -994,16 +997,20 @@ async function router(req: IncomingMessage, res: ServerResponse): Promise<void> 
   }
 }
 
-// Monitor ORICO mount state transitions and broadcast over SSE
-let lastOricoMounted = isOricoMounted();
-const oricoMonitor = setInterval(() => {
-  const current = isOricoMounted();
-  if (current !== lastOricoMounted) {
-    lastOricoMounted = current;
-    sseBus.broadcast("orico_status", { oricoMounted: current });
+// Monitor external raw drive mount state transitions and broadcast over SSE
+let lastRawDriveMounted = isRawDriveMounted();
+const rawDriveMonitor = setInterval(() => {
+  const current = isRawDriveMounted();
+  if (current !== lastRawDriveMounted) {
+    lastRawDriveMounted = current;
+    sseBus.broadcast("orico_status", {
+      oricoMounted: current,
+      rawDriveMounted: current,
+      rawDriveLabel: RAW_DRIVE_LABEL,
+    });
   }
 }, 5000);
-oricoMonitor.unref?.();
+rawDriveMonitor.unref?.();
 
 const server = http.createServer((req, res) => {
   void router(req, res);

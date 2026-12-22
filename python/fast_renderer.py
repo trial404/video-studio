@@ -33,7 +33,7 @@ from common import (
     emit_result,
     parse_json_args,
     probe_media_summary,
-    resolve_orico_media,
+    resolve_raw_media,
 )
 
 HDR_TRANSFERS = {"arib-std-b67", "smpte2084"}
@@ -332,8 +332,8 @@ def resolve_true_master_source(
     is_photo: bool = False,
 ) -> Optional[Path]:
     """
-    Resolve the native full-resolution ORICO master file for `mode == "master"`.
-    Hard guard: NEVER mistakes a 540p file inside `/hrp-proxies/` for an ORICO master!
+    Resolve the native full-resolution raw master file for `mode == "master"`.
+    Hard guard: NEVER mistakes a 540p file inside `/hrp-proxies/` for a native master!
     """
     import re
 
@@ -341,7 +341,7 @@ def resolve_true_master_source(
         return "/hrp-proxies/" in str(p).replace("\\", "/")
 
     mp = str(asset.get("masterPath") or "")
-    if mp:
+    if mp and not mp.startswith("/Volumes/ORICO/"):
         p = Path(mp)
         if p.exists() and not _is_proxy_path(p):
             return p
@@ -353,15 +353,15 @@ def resolve_true_master_source(
     if not fname:
         return None
 
-    from common import ORICO_VIDEOS_DIR
-    raw_videos_root = str(ORICO_VIDEOS_DIR)
+    from common import RAW_VIDEOS_DIR
+    raw_videos_root = str(RAW_VIDEOS_DIR)
     candidate_dirs: List[str] = []
     # 1. Cross-day raw master inference straight from asset.proxyPath
     m = re.search(r"/hrp-proxies/([^/]+)/", proxy_p)
     if m:
         candidate_dirs.append(f"{raw_videos_root}/{m.group(1)}")
-    # 2. Project rawDayFolder — ONLY if it's NOT pointing at /hrp-proxies/
-    if raw_day and "/hrp-proxies/" not in raw_day:
+    # 2. Project rawDayFolder — ONLY if it's NOT pointing at /hrp-proxies/ or legacy /Volumes/ORICO/
+    if raw_day and "/hrp-proxies/" not in raw_day and not raw_day.startswith("/Volumes/ORICO/"):
         candidate_dirs.append(raw_day)
     # 3. Infer <VIDEO_STUDIO_RAW_ROOT>/<dayName> from dayFolder or rawDayFolder basename
     for base_dir in (raw_day, day_folder):
@@ -375,7 +375,7 @@ def resolve_true_master_source(
         if not d or d in seen:
             continue
         seen.add(d)
-        found = resolve_orico_media(d, fname, is_photo=is_photo)
+        found = resolve_raw_media(d, fname, is_photo=is_photo)
         if found is not None and found.exists() and not _is_proxy_path(found):
             return found
     return None
@@ -944,7 +944,7 @@ def cmd_render_fast(jargs: Dict[str, Any]) -> Dict[str, Any]:
                     overlay_poetic_hook(out_seg, item["poeticHook"], width, height, fps, dur_s, bitrate)
                 return idx, out_seg
 
-            # Video clip: prefer bakedRampPath > stabilizedPath > conformed SSD > direct ORICO master (1-pass!) > proxy
+            # Video clip: prefer bakedRampPath > stabilizedPath > conformed SSD > direct raw master (1-pass!) > proxy
             clip_id = item["id"]
             conformed = conformed_by_clip.get(clip_id)
             trim_f = int(item.get("trimBeforeFrames") or 0) + int(spec["offsetIntoClip"])
@@ -976,9 +976,9 @@ def cmd_render_fast(jargs: Dict[str, Any]) -> Dict[str, Any]:
                         f"Full-resolution master file missing for {asset.get('filename') or clip_id} (mount VIDEO_STUDIO_RAW_ROOT or allow proxy fallback)"
                     )
             else:
-                from common import ORICO_VOLUME_DIR
+                from common import RAW_VOLUME_DIR
                 proxy_raw = str(asset.get("proxyPath") or "")
-                if not proxy_raw or proxy_raw.startswith(str(ORICO_VOLUME_DIR)):
+                if not proxy_raw or proxy_raw.startswith(str(RAW_VOLUME_DIR)):
                     raise FileNotFoundError(
                         f"Local proxy missing for {clip_id} (proxy/slice mode never reads external raw drive): {proxy_raw}"
                     )

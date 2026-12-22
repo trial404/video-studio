@@ -42,7 +42,8 @@ export const PROJECT_DOMAIN_ROOTS: ProjectDomainRoot[] = [
   { domain: "paper_explainers", rootDir: PAPER_EXPLAINERS_ROOT, groupFolder: "paper-explainers", nestedByGroup: false },
 ];
 
-export const ORICO_ROOT = RAW_VOLUME_ROOT;
+export const RAW_ROOT = RAW_VOLUME_ROOT;
+export const ORICO_ROOT = RAW_ROOT;
 export const MAX_HISTORY_ENTRIES = 100;
 
 export interface HistoryEntry {
@@ -167,13 +168,15 @@ function extractTouchedItemIds(ops: StudioOp[]): string[] {
   return Array.from(ids);
 }
 
-export function isOricoMounted(): boolean {
+export function isRawDriveMounted(): boolean {
   try {
-    return fs.existsSync(ORICO_ROOT) && fs.statSync(ORICO_ROOT).isDirectory();
+    return fs.existsSync(RAW_ROOT) && fs.statSync(RAW_ROOT).isDirectory();
   } catch {
     return false;
   }
 }
+
+export const isOricoMounted = isRawDriveMounted;
 
 export class ProjectStore {
   private cache = new Map<string, ProjectDocument>();

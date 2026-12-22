@@ -43,8 +43,8 @@ from common import (
 
 VIDEO_EXTS = {".mp4", ".mov", ".m4v"}
 IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".webp", ".heic"}
-from common import ORICO_VIDEOS_DIR
-ORICO_VIDEOS_ROOT = ORICO_VIDEOS_DIR
+from common import RAW_VIDEOS_DIR
+RAW_VIDEOS_ROOT = RAW_VIDEOS_DIR
 
 _VT_LOCK = threading.Lock()
 _VT_CHECKED = False
@@ -378,14 +378,14 @@ def build_day_dailies(
         if all(Path(p).exists() for p in (existing.get("reels") or {}).values() if p):
             return existing
 
-    # Auto-detect ORICO photos folder if not provided
+    # Auto-detect external raw drive photos folder if not provided
     if photos_folder is None:
         cand_local = day_folder / "photos"
-        cand_orico = ORICO_VIDEOS_ROOT / day_name / "photos"
+        cand_raw = RAW_VIDEOS_ROOT / day_name / "photos"
         if cand_local.is_dir():
             photos_folder = cand_local
-        elif cand_orico.is_dir():
-            photos_folder = cand_orico
+        elif cand_raw.is_dir():
+            photos_folder = cand_raw
 
     # Load existing clip_index.json if present for transcripts/cleanShots/fps
     clip_index: Dict[str, Any] = {}
@@ -431,11 +431,11 @@ def build_day_dailies(
             dur = float(info.get("durationSec") or 1.0)
             src_fps = float(info.get("fps") or 30.0)
 
-        orico_master = ORICO_VIDEOS_ROOT / day_name / f"{aid}.MOV"
-        if not orico_master.exists():
-            orico_master = ORICO_VIDEOS_ROOT / day_name / vf.name
-        master_path = str(orico_master) if orico_master.exists() else str(vf)
-        slow_mo_eligible = src_fps >= 50.0 or orico_master.suffix.upper() == ".MOV"
+        raw_master = RAW_VIDEOS_ROOT / day_name / f"{aid}.MOV"
+        if not raw_master.exists():
+            raw_master = RAW_VIDEOS_ROOT / day_name / vf.name
+        master_path = str(raw_master) if raw_master.exists() else str(vf)
+        slow_mo_eligible = src_fps >= 50.0 or raw_master.suffix.upper() == ".MOV"
         fps_tag = "60fps" if slow_mo_eligible else f"{int(round(src_fps))}fps"
 
         shots = meta.get("cleanShots") or []

@@ -34,10 +34,11 @@ import {
 } from "../server/compiler/narrativeCompiler";
 import { compileYapTrialReels } from "../server/compiler/yapMinerCompiler";
 import { formatTimecode, secToFrames } from "../shared/frameMath";
+import { RAW_DRIVE_LABEL } from "../server/config";
 import {
   ProjectStore,
   REFERENCES_ROOT,
-  isOricoMounted,
+  isRawDriveMounted,
 } from "../server/projectStore";
 import { runPythonJob } from "../server/pythonBridge";
 import {
@@ -284,7 +285,7 @@ export const STUDIO_TOOLS: StudioToolDef<any>[] = [
   defineTool({
     name: "studio_ingest_and_sync_audio",
     description:
-      "Extracts & cleans 48 kHz live trail audio (from ORICO master first, proxy fallback) or imports a VO .wav, generates peaks.json, and optionally transcribes word-level timestamps via mlx_whisper.",
+      "Extracts & cleans 48 kHz live trail audio (from full-res raw drive master first, proxy fallback) or imports a VO .wav, generates peaks.json, and optionally transcribes word-level timestamps via mlx_whisper.",
     inputShape: {
       projectId: z.string().min(1),
       assetId: z
@@ -835,7 +836,7 @@ export const STUDIO_TOOLS: StudioToolDef<any>[] = [
   defineTool({
     name: "studio_render_video",
     description:
-      "Renders proxy MP4, range-scoped preview_slice (startSec..endSec), cover_png (1080x1920 + 1080x1440 PNGs), or 1080x1920 ORICO master MP4 with Rec.709 VUI tags & audit strips. Runs asynchronously by default (returns jobId immediately) using VideoToolbox GPU fast-path for straight-cut timelines or Remotion Chrome for WebGL/React overlays.",
+      "Renders proxy MP4, range-scoped preview_slice (startSec..endSec), cover_png (1080x1920 + 1080x1440 PNGs), or 1080x1920 full-res raw-drive master MP4 with Rec.709 VUI tags & audit strips. Runs asynchronously by default (returns jobId immediately) using VideoToolbox GPU fast-path for straight-cut timelines or Remotion Chrome for WebGL/React overlays.",
     inputShape: {
       projectId: z.string().min(1),
       mode: z.enum(["proxy", "preview_slice", "master", "cover_png"]),
@@ -1331,7 +1332,12 @@ export const STUDIO_TOOLS: StudioToolDef<any>[] = [
       refId: z.string().optional().describe("Optional Reference Vault card ID to inspect in detail"),
     },
     execute: async (args, { store }) => {
-      const out: Record<string, unknown> = { oricoMounted: isOricoMounted() };
+      const mounted = isRawDriveMounted();
+      const out: Record<string, unknown> = {
+        oricoMounted: mounted,
+        rawDriveMounted: mounted,
+        rawDriveLabel: RAW_DRIVE_LABEL,
+      };
       if (args.projectId) {
         const doc = await store.getProject(args.projectId);
         if (!doc) throw new Error(`Project not found: ${args.projectId}`);

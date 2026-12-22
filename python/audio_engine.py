@@ -218,7 +218,7 @@ def clean_audio_mono(
 
 
 def cmd_prepare_stem(jargs: Dict[str, Any]) -> Dict[str, Any]:
-    emit_progress(5, "Resolving best audio source (ORICO 48kHz first)")
+    emit_progress(5, "Resolving best audio source (48kHz raw master first)")
     master_path = jargs.get("masterPath") or jargs.get("master_path")
     proxy_path = jargs.get("proxyPath") or jargs.get("proxy_path") or jargs.get("sourcePath") or jargs.get("path")
     raw_day = jargs.get("rawDayFolder") or jargs.get("raw_day_folder")

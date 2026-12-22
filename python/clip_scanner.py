@@ -36,7 +36,7 @@ from clip_heuristics import (
 )
 from common import (
     HRP_PROXIES_DIR,
-    ORICO_VOLUME_DIR,
+    RAW_VOLUME_DIR,
     PERSONAL_BRAND_MEDIA,
     SOUND_BANK_DIR,
     build_cli_parser,
@@ -1459,9 +1459,9 @@ def cmd_scan_day(jargs: Dict[str, Any]) -> Dict[str, Any]:
     harvest_dir = Path(str(jargs.get("harvestDir") or HARVEST_BANK_DIR))
     extra_photos_folder = Path(str(jargs["photosFolder"])) if jargs.get("photosFolder") else None
 
-    # Locate video proxies under day_folder (never external raw SSD for video scanning)
-    if str(day_folder).startswith(str(ORICO_VOLUME_DIR)):
-        raise ValueError(f"Stage-A clip_scanner must run on local proxies, never {ORICO_VOLUME_DIR}")
+    # Locate video proxies under day_folder (never external raw drive for video scanning)
+    if str(day_folder).startswith(str(RAW_VOLUME_DIR)):
+        raise ValueError(f"Stage-A clip_scanner must run on local proxies, never {RAW_VOLUME_DIR}")
 
     cache_dir = day_folder / "cache"
     grids_dir = cache_dir / "grids"
