@@ -37,6 +37,7 @@ export const SourceClipXRayStage: React.FC = () => {
   const [liveDur, setLiveDur] = useState(0);
   const [playing, setPlaying] = useState(false);
   const [previewMode, setPreviewMode] = useState<"full" | "cut">("full");
+  const [loopPreview, setLoopPreview] = useState(false);
 
   const fps = project?.meta.fps || 30;
   const projectAsset = xrayAssetId && project ? project.assets[xrayAssetId] : undefined;
@@ -349,7 +350,17 @@ export const SourceClipXRayStage: React.FC = () => {
                 }`}
               >
                 <Scissors className="w-3 h-3" />
-                Cut Preview ({slotDurSec.toFixed(2)}s Loop)
+                Cut Preview ({slotDurSec.toFixed(2)}s{loopPreview ? " Loop" : ""})
+              </button>
+              <button
+                type="button"
+                onClick={() => setLoopPreview((v) => !v)}
+                title={loopPreview ? "Loop enabled — click for play-once default" : "Play-once default — click to enable loop"}
+                className={`px-2 py-0.5 rounded font-medium ${
+                  loopPreview ? "bg-sky-500/25 text-sky-200 border border-sky-400/50" : "text-slate-400 hover:text-slate-200"
+                }`}
+              >
+                ↻ Loop{loopPreview ? " On" : ""}
               </button>
             </div>
           )}
@@ -462,10 +473,12 @@ export const SourceClipXRayStage: React.FC = () => {
               ref={videoRef}
               key={asset.proxyPath}
               src={`/media?path=${encodeURIComponent(asset.proxyPath)}`}
+              loop={previewMode === "full" && loopPreview}
               playsInline
               onClick={handleVideoClick}
               onPlay={() => setPlaying(true)}
               onPause={() => setPlaying(false)}
+              onEnded={() => setPlaying(false)}
               onLoadedMetadata={(e) => {
                 if (Number.isFinite(e.currentTarget.duration) && e.currentTarget.duration > 0.1) {
                   setLiveDur(e.currentTarget.duration);
@@ -475,8 +488,15 @@ export const SourceClipXRayStage: React.FC = () => {
               onTimeUpdate={(e) => {
                 const v = e.currentTarget;
                 if (previewMode === "cut" && !v.paused && v.currentTime >= sliceOutSec - 0.03) {
-                  v.currentTime = clampedSliceIn;
-                  setCurSec(clampedSliceIn);
+                  if (loopPreview) {
+                    v.currentTime = clampedSliceIn;
+                    setCurSec(clampedSliceIn);
+                  } else {
+                    v.pause();
+                    v.currentTime = clampedSliceIn;
+                    setCurSec(clampedSliceIn);
+                    setPlaying(false);
+                  }
                   return;
                 }
                 setCurSec(v.currentTime);
@@ -485,17 +505,17 @@ export const SourceClipXRayStage: React.FC = () => {
               title={
                 previewMode === "cut"
                   ? "Click to pause/play cut preview"
-                  : `Click video to preview the exact ${slotDurSec.toFixed(2)}s cut slice in a loop`
+                  : `Click video to preview the exact ${slotDurSec.toFixed(2)}s cut slice`
               }
             />
             <div className="pointer-events-none absolute top-3 left-1/2 -translate-x-1/2 px-2.5 py-1 rounded-full bg-black/75 border border-studio-border/80 text-[10px] font-mono text-slate-200 flex items-center gap-1.5">
               {previewMode === "cut" ? (
                 <>
                   <span className="w-2 h-2 rounded-full bg-amber-400 animate-pulse" />
-                  CUT LOOP · {clampedSliceIn.toFixed(2)}s → {sliceOutSec.toFixed(2)}s ({slotDurSec.toFixed(2)}s)
+                  {loopPreview ? "CUT LOOP" : "CUT PREVIEW"} · {clampedSliceIn.toFixed(2)}s → {sliceOutSec.toFixed(2)}s ({slotDurSec.toFixed(2)}s)
                 </>
               ) : (
-                <>Click video to loop the {slotDurSec.toFixed(2)}s orange cut slice</>
+                <>Click video to preview the {slotDurSec.toFixed(2)}s orange cut slice{loopPreview ? " (Loop On)" : ""}</>
               )}
             </div>
           </>

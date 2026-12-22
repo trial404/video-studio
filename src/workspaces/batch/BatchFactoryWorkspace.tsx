@@ -89,6 +89,7 @@ function ReferencePreviewModal({
   const rightVid = useRef<HTMLVideoElement>(null);
   const [activeSlotIdx, setActiveSlotIdx] = useState<number>(0);
   const [refPlaying, setRefPlaying] = useState(false);
+  const [loopPreview, setLoopPreview] = useState(false);
 
   const activeSlot = refMatch.slots[activeSlotIdx] ?? refMatch.slots[0];
   const flaggedSet = new Set(flaggedSlots);
@@ -156,6 +157,18 @@ function ReferencePreviewModal({
         </div>
         <div className="flex items-center gap-2">
           <button
+            type="button"
+            onClick={() => setLoopPreview((v) => !v)}
+            title={loopPreview ? "Loop enabled — click for play-once default" : "Play-once default — click to loop preview"}
+            className={`px-2.5 py-1.5 rounded-lg border text-xs font-medium ${
+              loopPreview
+                ? "bg-sky-500/20 border-sky-400/60 text-sky-200"
+                : "bg-studio-bg border-studio-border text-slate-300 hover:border-studio-marigold"
+            }`}
+          >
+            ↻ Loop{loopPreview ? " On" : ""}
+          </button>
+          <button
             disabled={busy || refMatch.slots.length === 0}
             onClick={() => onOpenEditor(activeSlotIdx)}
             className="px-3 py-1.5 rounded-lg bg-studio-marigold text-black font-bold disabled:opacity-40"
@@ -198,10 +211,14 @@ function ReferencePreviewModal({
             key={refMatch.refVideoPath}
             controls
             autoPlay
-            loop
+            loop={loopPreview}
             playsInline
             onPlay={() => setRefPlaying(true)}
             onPause={() => setRefPlaying(false)}
+            onEnded={() => {
+              setRefPlaying(false);
+              if (rightVid.current && !rightVid.current.paused) rightVid.current.pause();
+            }}
             style={turnStyle(refMatch.rotation)}
             className="max-h-[300px] max-w-full object-contain"
             src={resolveMediaUrl(refMatch.refVideoPath)}
@@ -223,7 +240,7 @@ function ReferencePreviewModal({
               ref={rightVid}
               key={renderedProxyPath}
               muted
-              loop
+              loop={loopPreview}
               playsInline
               className="max-h-[300px] max-w-full object-contain"
               src={resolveMediaUrl(renderedProxyPath)}

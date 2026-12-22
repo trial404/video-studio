@@ -456,13 +456,19 @@ export const useStudioStore = create<StudioState>((set, get) => ({
   setShowProjectSidebar: (showProjectSidebar) => set({ showProjectSidebar }),
   setPreviewBinAssetId: (previewBinAssetId) => set({ previewBinAssetId }),
 
-  selectItem: (itemId) =>
+  selectItem: (itemId) => {
     set({
       selectedItemId: itemId,
       selectedTrackId: null,
       selectedSeamItemId: null,
       selectedPinId: null,
-    }),
+    });
+    postActiveSession({
+      projectId: get().project?.projectId ?? null,
+      activeTab: get().activeTab,
+      selectedItemId: itemId,
+    });
+  },
   selectTrack: (trackId) =>
     set({
       selectedTrackId: trackId,

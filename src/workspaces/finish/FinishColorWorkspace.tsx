@@ -66,6 +66,7 @@ export const FinishColorWorkspace: React.FC<{ isActive: boolean }> = ({ isActive
   const project = useStudioStore((s) => s.project);
   const rawDriveLabel = useStudioStore((s) => s.rawDriveLabel);
   const selectedItemId = useStudioStore((s) => s.selectedItemId);
+  const selectItem = useStudioStore((s) => s.selectItem);
   const applyOps = useStudioStore((s) => s.applyOps);
   const setActiveTab = useStudioStore((s) => s.setActiveTab);
   const runJob = useStudioStore((s) => s.runJob);
@@ -105,6 +106,7 @@ export const FinishColorWorkspace: React.FC<{ isActive: boolean }> = ({ isActive
   const [pan, setPan] = useState({ x: 0, y: 0 });
   const [scopeMode, setScopeMode] = useState<"parade" | "luma">("parade");
   const [isPlaying, setIsPlaying] = useState(false);
+  const [loopClip, setLoopClip] = useState(false);
   const [currentTime, setCurrentTime] = useState(0);
   const [duration, setDuration] = useState(0);
 
@@ -348,6 +350,13 @@ export const FinishColorWorkspace: React.FC<{ isActive: boolean }> = ({ isActive
       void runConform();
     }
   }, [isActive, project, v1CutSignature, conforming, runConform]);
+
+  useEffect(() => {
+    if (!isActive || !selectedClipId) return;
+    if (selectedItemId !== selectedClipId) {
+      selectItem(selectedClipId);
+    }
+  }, [isActive, selectedClipId, selectedItemId, selectItem]);
 
   // Sync local clip grade & global optical from project.json (handles Clip switch + Undo/Redo)
   useEffect(() => {
@@ -928,10 +937,11 @@ export const FinishColorWorkspace: React.FC<{ isActive: boolean }> = ({ isActive
       <video
         ref={videoRef}
         muted
-        loop
+        loop={loopClip}
         playsInline
         crossOrigin="anonymous"
         style={{ position: "fixed", left: -9999, top: 0, width: 2, height: 2, opacity: 0.01, pointerEvents: "none" }}
+        onEnded={() => setIsPlaying(false)}
         onLoadedData={(e) => {
           activeSourceKindRef.current = "video";
           const v = e.currentTarget;
@@ -1222,6 +1232,19 @@ export const FinishColorWorkspace: React.FC<{ isActive: boolean }> = ({ isActive
             >
               {isPlaying ? <Pause className="w-3 h-3" /> : <Play className="w-3 h-3" />}
               {isPlaying ? "Pause" : "Play"}
+            </button>
+            <button
+              type="button"
+              disabled={activeClipInfo?.type !== "video"}
+              onClick={() => setLoopClip((v) => !v)}
+              title={loopClip ? "Loop enabled — click for play-once default" : "Play-once default — click to loop clip"}
+              className={`px-2 py-1 rounded-md border text-[10px] font-medium disabled:opacity-40 ${
+                loopClip
+                  ? "bg-sky-500/20 border-sky-400/50 text-sky-200"
+                  : "bg-[#191d28] border-[#262c3b] text-slate-400 hover:text-slate-200"
+              }`}
+            >
+              ↻ Loop{loopClip ? " On" : ""}
             </button>
             <input
               type="range"

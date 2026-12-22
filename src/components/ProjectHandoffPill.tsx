@@ -140,6 +140,11 @@ export const ProjectHandoffPill: React.FC<{
         `- Selected Clip: \`${selectedItem.id}\` on \`${selectedItem.trackId}\` (${selectedAsset?.filename || selectedItem.label || selectedItem.type}${trimSec}, ${durSec}s)`
       );
     }
+    if (activeTab === "finish") {
+      lines.push(
+        `- Finish State: Tab 3 Color & FX active — preserve all existing clip \`wgpuGrade\` and global \`wgpuOptical\` settings when applying timeline/title/beat edits`
+      );
+    }
     if (pinnedRefId) {
       lines.push(`- Pinned Reference ID: \`${pinnedRefId}\``);
     }
