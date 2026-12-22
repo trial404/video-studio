@@ -1,7 +1,7 @@
 import { Blueprint } from "./Blueprint";
 import React, { useEffect, useRef, useState } from "react";
 import { Pin, Activity, Film, Volume2, Sparkles, Clock } from "lucide-react";
-import type { ReferenceCard } from "@shared/refSchema";
+import type { AudioContract, FormatEngine, ReferenceCard } from "@shared/refSchema";
 import { resolveMediaUrl } from "../../utils/mediaUrl";
 import { useStudioStore } from "../../state/useStudioStore";
 
@@ -14,6 +14,53 @@ export const CraftCardDetail: React.FC<{ card: ReferenceCard }> = ({ card }) => 
 
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const [dualPeaks, setDualPeaks] = useState<{ vocals: number[]; music: number[] } | null>(null);
+  const refreshReferences = useStudioStore((s) => s.refreshReferences);
+  const loadReferenceDetail = useStudioStore((s) => s.loadReferenceDetail);
+
+  const [formatEngine, setFormatEngine] = useState<string>(card.formatEngine ?? "");
+  const [audioContract, setAudioContract] = useState<string>(card.audioContract ?? "");
+  const [whySaved, setWhySaved] = useState(card.humanSpec?.whySaved || card.humanNote || "");
+  const [unifyingLaw, setUnifyingLaw] = useState(card.humanSpec?.unifyingLaw || "");
+  const [allowableSubs, setAllowableSubs] = useState(card.humanSpec?.allowableSubstitutions || "");
+  const [hardDisqualifiers, setHardDisqualifiers] = useState(card.humanSpec?.hardDisqualifiers || "");
+  const [saveState, setSaveState] = useState("");
+
+  useEffect(() => {
+    setFormatEngine(card.formatEngine ?? "");
+    setAudioContract(card.audioContract ?? "");
+    setWhySaved(card.humanSpec?.whySaved || card.humanNote || "");
+    setUnifyingLaw(card.humanSpec?.unifyingLaw || "");
+    setAllowableSubs(card.humanSpec?.allowableSubstitutions || "");
+    setHardDisqualifiers(card.humanSpec?.hardDisqualifiers || "");
+    setSaveState("");
+  }, [card.refId]);
+
+  const saveTasteSpec = async () => {
+    setSaveState("Saving…");
+    try {
+      const res = await fetch(`/api/references/${encodeURIComponent(card.refId)}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          formatEngine: (formatEngine || null) as FormatEngine | null,
+          audioContract: (audioContract || null) as AudioContract | null,
+          humanNote: whySaved.trim() || card.humanNote,
+          humanSpec: {
+            whySaved: whySaved.trim(),
+            unifyingLaw: unifyingLaw.trim(),
+            allowableSubstitutions: allowableSubs.trim(),
+            hardDisqualifiers: hardDisqualifiers.trim(),
+          },
+        }),
+      });
+      if (!res.ok) throw new Error((await res.json()).error || res.statusText);
+      await refreshReferences();
+      await loadReferenceDetail(card.refId);
+      setSaveState("✓ Saved to ref.json");
+    } catch (e: any) {
+      setSaveState(`Error: ${e.message}`);
+    }
+  };
 
   useEffect(() => {
     if (!card.files.peaksPath) return;
@@ -147,11 +194,119 @@ export const CraftCardDetail: React.FC<{ card: ReferenceCard }> = ({ card }) => 
               ))}
             </div>
 
-            {card.humanNote && (
-              <div className="p-2.5 rounded bg-studio-bg border border-studio-border text-slate-200 leading-relaxed">
-                {card.humanNote}
+            {/* Editable Taste & Directorial Spec (persists directly to ref.json) */}
+            <div className="p-3 rounded-lg bg-studio-bg border border-studio-border space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-[10px] uppercase tracking-wider font-bold text-studio-marigold">
+                  Directorial Taste Spec (Editable · Feeds Batch Factory)
+                </span>
+                <div className="flex items-center gap-2">
+                  {card.sourceUrl && (
+                    <a
+                      href={card.sourceUrl}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="text-[10px] text-sky-400 hover:underline"
+                    >
+                      Source ↗
+                    </a>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => void saveTasteSpec()}
+                    className="px-2.5 py-1 rounded bg-studio-marigold text-black font-bold text-[11px]"
+                  >
+                    Save Spec
+                  </button>
+                </div>
               </div>
-            )}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                <label className="space-y-0.5">
+                  <span className="text-[10px] text-slate-400">Format Engine</span>
+                  <select
+                    value={formatEngine}
+                    onChange={(e) => setFormatEngine(e.target.value)}
+                    className="w-full bg-studio-panel border border-studio-border rounded px-2 py-1 text-slate-100"
+                  >
+                    <option value="">(Unassigned)</option>
+                    <option value="F1_scale_stillness">F1 · Scale &amp; Stillness</option>
+                    <option value="F2_art_of_noticing">F2 · Art of Noticing</option>
+                    <option value="F3_photo_dump">F3 · Daily Photo-Dump</option>
+                    <option value="F4_carefree_vibe">F4 · Carefree Vibe</option>
+                    <option value="F5_fast_recap">F5 · Fast Show &amp; Tell Recap</option>
+                    <option value="F6_tension_story">F6 · Tension-Arc Mini-Doc</option>
+                    <option value="yap_example">Yap Example</option>
+                    <option value="craft_study">Craft / Technique Study</option>
+                  </select>
+                </label>
+                <label className="space-y-0.5">
+                  <span className="text-[10px] text-slate-400">Audio Contract</span>
+                  <select
+                    value={audioContract}
+                    onChange={(e) => setAudioContract(e.target.value)}
+                    className="w-full bg-studio-panel border border-studio-border rounded px-2 py-1 text-slate-100"
+                  >
+                    <option value="">(Unassigned)</option>
+                    <option value="clean_direct_ref_audio">Clean Direct Ref Audio (yt-dlp)</option>
+                    <option value="platform_native_audio">Platform Native Audio (cut silent)</option>
+                    <option value="clean_local_track">Clean Local Track</option>
+                    <option value="voice_plus_bed">Voiceover / Live + Bed</option>
+                  </select>
+                </label>
+              </div>
+              <label className="block space-y-0.5">
+                <span className="text-[10px] text-slate-400">Why I Saved This (Taste Anchor)</span>
+                <textarea
+                  rows={3}
+                  value={whySaved}
+                  onChange={(e) => setWhySaved(e.target.value)}
+                  className="w-full bg-studio-panel border border-studio-border rounded p-2 text-slate-100 leading-relaxed"
+                />
+              </label>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                <label className="block space-y-0.5">
+                  <span className="text-[10px] text-slate-400">Unifying Visual / Narrative Law</span>
+                  <textarea
+                    rows={2}
+                    value={unifyingLaw}
+                    onChange={(e) => setUnifyingLaw(e.target.value)}
+                    placeholder="e.g. 5–10% tiny human in vast vista, static tripod"
+                    className="w-full bg-studio-panel border border-studio-border rounded p-1.5 text-slate-200"
+                  />
+                </label>
+                <label className="block space-y-0.5">
+                  <span className="text-[10px] text-slate-400">Allowable Substitutions</span>
+                  <textarea
+                    rows={2}
+                    value={allowableSubs}
+                    onChange={(e) => setAllowableSubs(e.target.value)}
+                    placeholder="e.g. Sitting vista instead of lying down"
+                    className="w-full bg-studio-panel border border-studio-border rounded p-1.5 text-slate-200"
+                  />
+                </label>
+                <label className="block space-y-0.5">
+                  <span className="text-[10px] text-slate-400">Hard Disqualifiers</span>
+                  <textarea
+                    rows={2}
+                    value={hardDisqualifiers}
+                    onChange={(e) => setHardDisqualifiers(e.target.value)}
+                    placeholder="e.g. Zero selfies, zero walking shots"
+                    className="w-full bg-studio-panel border border-studio-border rounded p-1.5 text-slate-200"
+                  />
+                </label>
+              </div>
+              {saveState && <div className="text-[10px] text-emerald-300">{saveState}</div>}
+              {card.transcript && (
+                <details className="pt-1 border-t border-studio-border/60">
+                  <summary className="text-[10px] text-slate-400 cursor-pointer hover:text-slate-200">
+                    Captured Script / Transcript ({card.transcript.split(/\s+/).length} words)
+                  </summary>
+                  <div className="mt-1.5 max-h-36 overflow-auto text-[11px] text-slate-300 leading-relaxed bg-studio-panel p-2 rounded">
+                    {card.transcript}
+                  </div>
+                </details>
+              )}
+            </div>
 
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 font-mono">
               <div className="bg-studio-bg border border-studio-border rounded p-2">

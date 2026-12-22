@@ -24,12 +24,61 @@ const ALL_TAGS: ReferenceTag[] = [
 export const ReferenceVaultWorkspace: React.FC = () => {
   const references = useStudioStore((s) => s.references);
   const selectedReference = useStudioStore((s) => s.selectedReference);
+  const refreshReferences = useStudioStore((s) => s.refreshReferences);
   const loadReferenceDetail = useStudioStore((s) => s.loadReferenceDetail);
   const ingestReference = useStudioStore((s) => s.ingestReference);
 
   const [search, setSearch] = useState("");
   const [activeTag, setActiveTag] = useState<ReferenceTag | "all">("all");
   const [showIngest, setShowIngest] = useState(false);
+  const [showInbox, setShowInbox] = useState(false);
+  const [inboxItems, setInboxItems] = useState<
+    Array<{
+      key: string;
+      creatorHandle: string;
+      title: string;
+      duration: number;
+      domains: string[];
+      note: string;
+      alreadyImported: boolean;
+      linkedRefId?: string;
+    }>
+  >([]);
+  const [importingKey, setImportingKey] = useState<string | null>(null);
+  const [inboxErr, setInboxErr] = useState("");
+
+  const refreshInbox = async () => {
+    setInboxErr("");
+    try {
+      const res = await fetch("/api/references/inbox");
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || res.statusText);
+      setInboxItems(data.items || []);
+    } catch (e: any) {
+      setInboxErr(e.message);
+    }
+  };
+
+  const importInboxItem = async (key: string) => {
+    setImportingKey(key);
+    setInboxErr("");
+    try {
+      const res = await fetch("/api/references/import-inbox", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ key }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || res.statusText);
+      await refreshReferences();
+      if (data.refId) await loadReferenceDetail(data.refId);
+      await refreshInbox();
+    } catch (e: any) {
+      setInboxErr(e.message);
+    } finally {
+      setImportingKey(null);
+    }
+  };
 
   // Ingest / In-Out Excerpt Clipper form state
   const [sourcePath, setSourcePath] = useState("");
@@ -89,13 +138,72 @@ export const ReferenceVaultWorkspace: React.FC = () => {
             <BookOpen className="w-4 h-4" />
             Reference Vault ({references.length})
           </div>
-          <button
-            onClick={() => setShowIngest((v) => !v)}
-            className="text-[11px] px-2.5 py-1 rounded bg-studio-ref hover:bg-rose-500 text-white font-semibold flex items-center gap-1"
-          >
-            <Plus className="w-3.5 h-3.5" /> Ingest Recording
-          </button>
+          <div className="flex items-center gap-1.5">
+            <button
+              onClick={() => {
+                const next = !showInbox;
+                setShowInbox(next);
+                if (next) void refreshInbox();
+              }}
+              className="text-[11px] px-2 py-1 rounded bg-studio-bg border border-studio-marigold/60 text-studio-marigold hover:bg-studio-marigold/15 font-semibold"
+            >
+              Inbox
+            </button>
+            <button
+              onClick={() => setShowIngest((v) => !v)}
+              className="text-[11px] px-2.5 py-1 rounded bg-studio-ref hover:bg-rose-500 text-white font-semibold flex items-center gap-1"
+            >
+              <Plus className="w-3.5 h-3.5" /> Ingest
+            </button>
+          </div>
         </div>
+
+        {showInbox && (
+          <div className="p-2.5 border-b border-studio-border bg-[#101218] space-y-2 max-h-64 overflow-y-auto">
+            <div className="flex items-center justify-between text-[11px]">
+              <span className="font-semibold text-studio-marigold">Capture Inbox (_refs_manifest.json)</span>
+              <button onClick={() => void refreshInbox()} className="text-[10px] text-slate-400 hover:text-white">
+                ↻ Refresh
+              </button>
+            </div>
+            {inboxErr && <div className="text-[10px] text-rose-400">{inboxErr}</div>}
+            {inboxItems.length === 0 ? (
+              <div className="text-[11px] text-slate-500">No short reel captures found in _refs_manifest.json.</div>
+            ) : (
+              inboxItems.map((it) => (
+                <div key={it.key} className="p-2 rounded bg-studio-bg border border-studio-border space-y-1">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[11px] font-semibold text-slate-100 truncate">
+                      {it.creatorHandle} · {it.duration.toFixed(0)}s
+                    </span>
+                    {it.alreadyImported ? (
+                      <button
+                        type="button"
+                        onClick={() => it.linkedRefId && void loadReferenceDetail(it.linkedRefId)}
+                        className="text-[10px] px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30"
+                      >
+                        Imported →
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        disabled={importingKey !== null}
+                        onClick={() => void importInboxItem(it.key)}
+                        className="text-[10px] px-2 py-0.5 rounded bg-studio-marigold text-black font-bold disabled:opacity-40"
+                      >
+                        {importingKey === it.key ? "Profiling…" : "+ Import"}
+                      </button>
+                    )}
+                  </div>
+                  {it.domains.length > 0 && (
+                    <div className="text-[9px] text-sky-300 font-mono">{it.domains.join(" · ")}</div>
+                  )}
+                  {it.note && <div className="text-[10px] text-slate-400 line-clamp-2">{it.note}</div>}
+                </div>
+              ))
+            )}
+          </div>
+        )}
 
         {showIngest && (
           <form onSubmit={handleIngest} className="p-3 border-b border-studio-border bg-[#101218] space-y-2 text-xs">
