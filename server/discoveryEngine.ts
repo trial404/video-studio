@@ -706,7 +706,7 @@ export async function renderDiscoveredProposal(body: {
   dir: string; kind: "reference" | "yap" | "live_story" | "vo_scratch" | "vo_recorded" | "emergent_story";
   refId?: string; yapId?: string; storyId?: string; scriptText?: string; title?: string; voPaths?: string[];
   framingMode?: "auto_ref" | "cinema_5_4" | "cinema_4_3" | "full_9_16";
-  gradeMode?: "ref_moody" | "alpine_crisp" | "none"; hookText?: string; domain?: ContentDomain;
+  gradeMode?: "ref_moody" | "alpine_crisp" | "none"; hookText?: string; domain?: ContentDomain; allowManualTemplate?: boolean;
 }) {
   const board = discoverDay(body.dir, { skipProjectOverlay: true });
   if (!board.indexed) throw new Error("Index this folder first.");
@@ -714,7 +714,7 @@ export async function renderDiscoveredProposal(body: {
 
   if (body.kind === "reference") {
     const up = await upsertReferenceProposalProject({
-      dir: body.dir, board, idx, refId: body.refId, framingMode: body.framingMode, hookText: body.hookText, domain: body.domain,
+      dir: body.dir, board, idx, refId: body.refId, framingMode: body.framingMode, hookText: body.hookText, domain: body.domain, allowManualTemplate: body.allowManualTemplate,
     });
     return {
       jobs: [{ ...enqueueProxyRender(up.project, up.projectJsonPath, `Ref · ${up.match.title}`), title: up.project.meta.title, bucket: "ref_template", refVideoPath: up.match.refVideoPath, rotation: up.match.rotation }],
@@ -750,13 +750,13 @@ export async function renderDiscoveredProposal(body: {
 
 export async function exportDiscoveredProposalToFcpxml(body: {
   dir: string; kind: "reference" | "yap"; refId?: string; yapId?: string;
-  framingMode?: "auto_ref" | "cinema_5_4" | "cinema_4_3" | "full_9_16"; hookText?: string; openInFcp?: boolean; domain?: ContentDomain;
+  framingMode?: "auto_ref" | "cinema_5_4" | "cinema_4_3" | "full_9_16"; hookText?: string; openInFcp?: boolean; domain?: ContentDomain; allowManualTemplate?: boolean;
 }) {
   const board = discoverDay(body.dir, { skipProjectOverlay: true });
   if (!board.indexed) throw new Error("Index this folder first.");
   const idx = readClipIndex(body.dir)!;
   const up = body.kind === "reference"
-    ? await upsertReferenceProposalProject({ dir: body.dir, board, idx, refId: body.refId, framingMode: body.framingMode, hookText: body.hookText, domain: body.domain })
+    ? await upsertReferenceProposalProject({ dir: body.dir, board, idx, refId: body.refId, framingMode: body.framingMode, hookText: body.hookText, domain: body.domain, allowManualTemplate: body.allowManualTemplate })
     : await upsertYapProposalProject({ dir: body.dir, yapId: body.yapId, board, idx, domain: body.domain });
 
   const basename = up.project.projectId.replace(/[^a-z0-9_-]+/gi, "_");
@@ -1058,7 +1058,7 @@ export async function openDiscoveredProposalInEditor(body: {
   dir: string; kind: "reference" | "yap" | "vo_scratch" | "live_story" | "emergent_story" | "vo_recorded";
   refId?: string; yapId?: string; storyId?: string; scriptText?: string; title?: string;
   framingMode?: "auto_ref" | "cinema_5_4" | "cinema_4_3" | "full_9_16";
-  hookText?: string; flaggedSlotIndices?: number[]; domain?: ContentDomain;
+  hookText?: string; flaggedSlotIndices?: number[]; domain?: ContentDomain; allowManualTemplate?: boolean;
 }) {
   const board = discoverDay(body.dir, { skipProjectOverlay: true });
   if (!board.indexed) throw new Error("Index this folder first.");
@@ -1067,6 +1067,7 @@ export async function openDiscoveredProposalInEditor(body: {
     ? await upsertReferenceProposalProject({
         dir: body.dir, board, idx, refId: body.refId, framingMode: body.framingMode,
         hookText: body.hookText, flaggedSlotIndices: body.flaggedSlotIndices, domain: body.domain,
+        allowManualTemplate: body.allowManualTemplate,
       })
     : body.kind === "yap"
       ? await upsertYapProposalProject({ dir: body.dir, yapId: body.yapId, board, idx, domain: body.domain })

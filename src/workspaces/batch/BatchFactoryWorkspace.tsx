@@ -704,18 +704,18 @@ export function BatchFactoryWorkspace() {
             const flagged = flaggedSlotsByRef[target.refId] ?? [];
             const startSlot = flagged.length > 0 ? flagged[0] : slotIdx;
             void openInEditor(
-              { kind: "reference", refId: target.refId, framingMode, hookText, flaggedSlotIndices: flagged },
+              { kind: "reference", refId: target.refId, framingMode, hookText, flaggedSlotIndices: flagged, allowManualTemplate: !target.aiCastReady },
               target.title,
               startSlot
             );
           }}
           onRenderProxy={() => {
             const target = previewRef;
-            void runRender({ kind: "reference", refId: target.refId, framingMode, hookText }, target.title);
+            void runRender({ kind: "reference", refId: target.refId, framingMode, hookText, allowManualTemplate: !target.aiCastReady }, target.title);
           }}
           onOpenFcp={() => {
             const target = previewRef;
-            void exportToFcp({ kind: "reference", refId: target.refId, framingMode, hookText }, target.title);
+            void exportToFcp({ kind: "reference", refId: target.refId, framingMode, hookText, allowManualTemplate: !target.aiCastReady }, target.title);
           }}
         />
       )}
@@ -767,7 +767,7 @@ export function BatchFactoryWorkspace() {
             busy={!!busy}
             onPreview={(refId) => openPreview(refId)}
             onPopulateAndOpen={(ref) =>
-              void openInEditor({ kind: "reference", refId: ref.refId, framingMode, hookText }, ref.title, 0)
+              void openInEditor({ kind: "reference", refId: ref.refId, framingMode, hookText, allowManualTemplate: true }, ref.title, 0)
             }
             onOpenBlankTemplate={(ref) =>
               void openInEditor(
@@ -776,6 +776,7 @@ export function BatchFactoryWorkspace() {
                   refId: ref.refId,
                   framingMode,
                   hookText,
+                  allowManualTemplate: true,
                   flaggedSlotIndices: ref.slots.map((s) => s.slotIndex),
                 },
                 `${ref.title} (Blank Template)`,
@@ -923,7 +924,7 @@ export function BatchFactoryWorkspace() {
               busy={!!busy}
               onPreview={(refId) => openPreview(refId)}
               onPopulateAndOpen={(ref) =>
-                void openInEditor({ kind: "reference", refId: ref.refId, framingMode, hookText }, ref.title, 0)
+                void openInEditor({ kind: "reference", refId: ref.refId, framingMode, hookText, allowManualTemplate: true }, ref.title, 0)
               }
               onOpenBlankTemplate={(ref) =>
                 void openInEditor(
@@ -932,6 +933,7 @@ export function BatchFactoryWorkspace() {
                     refId: ref.refId,
                     framingMode,
                     hookText,
+                    allowManualTemplate: true,
                     flaggedSlotIndices: ref.slots.map((s) => s.slotIndex),
                   },
                   `${ref.title} (Blank Template)`,

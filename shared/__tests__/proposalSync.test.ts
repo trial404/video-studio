@@ -835,4 +835,37 @@ describe("Spec #02 — Deterministic Proposal Identity, Tab 1/2/3 Sync & Effects
       expect(storyA4[0].gainDb).toBe(-25);
     }
   });
+
+  it("Test 8: Section 1B allowManualTemplate unlocks non-AI-cast refs for Populate & Blank Slots while keeping default blind-JS guard", async () => {
+    const { dayDir, refId } = setupSyntheticDayFixture();
+    // Overwrite day_audit.json so refId is explicitly NOT recommended (aiCastReady === false)
+    writeDayAudit(dayDir, {
+      dayFolder: dayDir,
+      auditedByModel: "test-auditor",
+      daySummary: "Audit without ref recommendation.",
+      keyMoments: ["Ridge"],
+      emergentStories: [],
+      rankedYaps: [],
+      refRecommendations: [
+        { refId, recommended: false, fitScore: 30, physicsCompatible: false, reason: "Missing macro discoveries." },
+      ],
+    });
+
+    // Without allowManualTemplate, default blind-JS guard still throws
+    await expect(
+      openDiscoveredProposalInEditor({ dir: dayDir, kind: "reference", refId })
+    ).rejects.toThrow(/Blind-JS reference rendering is disabled/i);
+
+    // With allowManualTemplate: true + flaggedSlotIndices (Blank Slots), opens cleanly with all slots flagged
+    const opened = await openDiscoveredProposalInEditor({
+      dir: dayDir,
+      kind: "reference",
+      refId,
+      allowManualTemplate: true,
+      flaggedSlotIndices: [0, 1],
+    });
+    const v1 = opened.project.tracks.find((t) => t.id === "V1_MAIN")!;
+    expect(v1.items.length).toBe(2);
+    expect(v1.items.every((it) => Boolean(it.needsChange))).toBe(true);
+  });
 });

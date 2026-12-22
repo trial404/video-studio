@@ -124,11 +124,12 @@ export async function upsertReferenceProposalProject(params: {
   hookText?: string;
   flaggedSlotIndices?: number[];
   domain?: ContentDomain;
+  allowManualTemplate?: boolean;
 }) {
   const { dir, board, idx } = params;
   const match = board.referenceMatches.find((r) => r.refId === params.refId);
   if (!match?.slots.length) throw new Error("Reference match not found.");
-  if (!match.aiCastReady) {
+  if (!match.aiCastReady && !params.allowManualTemplate) {
     throw new Error(
       `Reference "${match.title}" has no verified multimodal blueprint + AI cast yet. Blind-JS reference rendering is disabled — commit an AI cast via studio_commit_day_audit first.`
     );
