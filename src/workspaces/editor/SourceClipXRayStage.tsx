@@ -19,6 +19,13 @@ export const SourceClipXRayStage: React.FC = () => {
   const xrayExternal = useClipIndexStore((s) => s.xrayExternal);
   const setCenterStageMode = useClipIndexStore((s) => s.setCenterStageMode);
   const clipIndex = useClipIndexStore((s) => s.clipIndex);
+  const reloadClipIndex = useClipIndexStore((s) => s.reload);
+
+  const [editingAiRead, setEditingAiRead] = useState(false);
+  const [aiTier, setAiTier] = useState<"HERO" | "USABLE" | "SKIP_FILLER">("USABLE");
+  const [aiSpatial, setAiSpatial] = useState("");
+  const [aiHumanNote, setAiHumanNote] = useState("");
+  const [savingAiRead, setSavingAiRead] = useState(false);
 
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const fullTrackRef = useRef<HTMLDivElement | null>(null);
@@ -47,6 +54,8 @@ export const SourceClipXRayStage: React.FC = () => {
       : undefined);
 
   const idxAsset = asset ? clipIndex?.assets[assetStem(asset.filename)] : undefined;
+  const primaryShot = idxAsset?.cleanShots?.[0];
+  const binDir = xrayExternal?.sourceDayFolder || deriveBinDir(project);
   const duration =
     liveDur ||
     idxAsset?.durationSec ||
@@ -72,7 +81,38 @@ export const SourceClipXRayStage: React.FC = () => {
     setLiveDur(0);
     setPlaying(false);
     setPreviewMode("full");
-  }, [xrayAssetId, xrayExternal?.proxyPath]);
+    setEditingAiRead(false);
+    setAiTier((primaryShot?.visualTier as "HERO" | "USABLE" | "SKIP_FILLER") || "USABLE");
+    setAiSpatial(primaryShot?.spatialFeel || "");
+    setAiHumanNote(primaryShot?.humanNote || "");
+  }, [xrayAssetId, xrayExternal?.proxyPath, primaryShot?.visualTier, primaryShot?.spatialFeel, primaryShot?.humanNote]);
+
+  const saveAiReadOverride = async () => {
+    if (!idxAsset || !binDir) return;
+    setSavingAiRead(true);
+    try {
+      const res = await fetch("/api/clip-index/note", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          dir: binDir,
+          assetId: idxAsset.assetId,
+          selectId: primaryShot?.selectId,
+          visualTier: aiTier,
+          spatialFeel: aiSpatial,
+          humanNote: aiHumanNote.trim(),
+        }),
+      });
+      if (!res.ok) throw new Error((await res.json()).error || res.statusText);
+      await reloadClipIndex();
+      setEditingAiRead(false);
+      pushToast({ text: `Saved AI read override for ${idxAsset.assetId}`, tone: "success" });
+    } catch (e: any) {
+      pushToast({ text: `Failed saving clip read: ${e.message}`, tone: "error" });
+    } finally {
+      setSavingAiRead(false);
+    }
+  };
 
   const seekVideo = (sec: number) => {
     const clamped = Math.max(0, Math.min(duration, sec));
@@ -320,6 +360,93 @@ export const SourceClipXRayStage: React.FC = () => {
           )}
         </div>
       </div>
+
+      {/* Compact Stage-B AI Read & Inline Steering Bar */}
+      {primaryShot && (
+        <div className="shrink-0 px-3 py-1.5 border-b border-studio-border/70 bg-studio-bg/90 text-[10px] space-y-1.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+              <span
+                className={`px-1.5 py-0.5 rounded font-bold border ${
+                  primaryShot.visualTier === "HERO"
+                    ? "bg-emerald-500/20 text-emerald-300 border-emerald-500/40"
+                    : primaryShot.visualTier === "SKIP_FILLER"
+                      ? "bg-rose-500/20 text-rose-300 border-rose-500/40"
+                      : "bg-sky-500/15 text-sky-300 border-sky-500/30"
+                }`}
+              >
+                {primaryShot.visualTier || "USABLE"}
+              </span>
+              {primaryShot.spatialFeel && (
+                <span className="px-1.5 py-0.5 rounded bg-violet-500/15 text-violet-200 border border-violet-400/30">
+                  {primaryShot.spatialFeel.replace(/_/g, " ")}
+                </span>
+              )}
+              <span className="font-mono text-slate-400">
+                Clean {primaryShot.cleanInSec.toFixed(1)}–{primaryShot.cleanOutSec.toFixed(1)}s
+                {(idxAsset?.quarantinedZones?.length ?? 0) > 0
+                  ? ` · ${idxAsset!.quarantinedZones.length} discard zone(s)`
+                  : ""}
+              </span>
+              <span className="text-slate-200 truncate max-w-xl" title={primaryShot.description}>
+                {primaryShot.description || "No Stage-B description yet."}
+              </span>
+              {primaryShot.humanNote && (
+                <span className="text-sky-300 font-medium">· Note: {primaryShot.humanNote}</span>
+              )}
+            </div>
+            <button
+              type="button"
+              onClick={() => setEditingAiRead((v) => !v)}
+              className="px-2 py-0.5 rounded bg-studio-panel border border-studio-border text-slate-300 hover:border-studio-marigold shrink-0"
+            >
+              {editingAiRead ? "Close" : "✎ Fix AI Read"}
+            </button>
+          </div>
+          {editingAiRead && (
+            <div className="flex flex-wrap items-center gap-1.5 pt-1 border-t border-studio-border/60">
+              <select
+                value={aiTier}
+                onChange={(e) => setAiTier(e.target.value as any)}
+                className="bg-studio-panel border border-studio-border rounded px-2 py-1 text-[10px] text-white"
+              >
+                <option value="HERO">HERO</option>
+                <option value="USABLE">USABLE</option>
+                <option value="SKIP_FILLER">SKIP_FILLER</option>
+              </select>
+              <select
+                value={aiSpatial}
+                onChange={(e) => setAiSpatial(e.target.value)}
+                className="bg-studio-panel border border-studio-border rounded px-2 py-1 text-[10px] text-white"
+              >
+                <option value="">Spatial feel (auto)</option>
+                <option value="wide_expanse">wide expanse</option>
+                <option value="telephoto_compressed">telephoto compressed</option>
+                <option value="human_tiny_in_vastness">human tiny in vastness</option>
+                <option value="intimate_macro">intimate macro</option>
+                <option value="walking_selfie">walking selfie</option>
+                <option value="forest_canopy">forest canopy</option>
+                <option value="water_detail">water detail</option>
+                <option value="other">other</option>
+              </select>
+              <input
+                value={aiHumanNote}
+                onChange={(e) => setAiHumanNote(e.target.value)}
+                placeholder="Correction note (e.g., telephoto pan too fast for slow intros)…"
+                className="flex-1 min-w-[200px] bg-studio-panel border border-studio-border rounded px-2 py-1 text-[10px] text-white"
+              />
+              <button
+                type="button"
+                disabled={savingAiRead}
+                onClick={() => void saveAiReadOverride()}
+                className="px-2.5 py-1 rounded bg-studio-marigold text-black font-bold text-[10px] disabled:opacity-40"
+              >
+                {savingAiRead ? "Saving…" : "Save to Index"}
+              </button>
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Full-Height Video / Photo Stage (click video to preview exact cut slice loop) */}
       <div className="relative flex-1 min-h-0 flex items-center justify-center bg-black p-2 overflow-hidden">

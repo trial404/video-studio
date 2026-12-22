@@ -7,6 +7,7 @@ import { resolveMediaUrl } from "../../utils/mediaUrl";
 import { turnStyle } from "../references/Blueprint";
 import { DayMemoryPanel } from "./DayMemoryPanel";
 import { ReferenceCatalogSection } from "./ReferenceCatalogSection";
+import { SlotGlassBoxRow } from "./SlotGlassBoxRow";
 
 type DayInfo = { name: string; path: string; clipCount: number; indexed: boolean };
 type RenderedItem = BatchQueueItem & { jobId: string; video?: string; rotation?: number };
@@ -211,9 +212,11 @@ function ReferencePreviewModal({
           <span className="pointer-events-none absolute top-2 left-2 z-10 px-2 py-0.5 rounded bg-black/80 border border-studio-marigold/40 text-[10px] font-semibold text-studio-marigold">
             {renderedProxyPath
               ? `Your Rendered Proxy · Slot #${activeSlotIdx + 1}`
-              : activeSlot
-                ? `Your Matched Cut · #${activeSlot.slotIndex + 1} ${activeSlot.filename} (${activeSlot.sourceInSec.toFixed(1)}–${activeSlot.sourceOutSec.toFixed(1)}s)`
-                : "Your Matched Cut"}
+              : activeSlot?.unfilled || !activeSlot?.proxyPath
+                ? `BLANK SLOT · #${(activeSlot?.slotIndex ?? activeSlotIdx) + 1} (${activeSlot?.roleLabel || "Needs manual / cross-day clip"})`
+                : activeSlot
+                  ? `Your Matched Cut · #${activeSlot.slotIndex + 1} ${activeSlot.filename} (${activeSlot.sourceInSec.toFixed(1)}–${activeSlot.sourceOutSec.toFixed(1)}s)`
+                  : "Your Matched Cut"}
           </span>
           {renderedProxyPath ? (
             <video
@@ -225,6 +228,13 @@ function ReferencePreviewModal({
               className="max-h-[300px] max-w-full object-contain"
               src={resolveMediaUrl(renderedProxyPath)}
             />
+          ) : activeSlot?.unfilled || !activeSlot?.proxyPath ? (
+            <div className="p-6 text-center space-y-1.5 max-w-xs">
+              <div className="text-xs font-bold uppercase tracking-wider text-violet-300">Blank Slot (Honest Gap)</div>
+              <div className="text-[11px] text-slate-300">
+                {activeSlot?.whyLeftBlank || activeSlot?.reason || "No genuine match in this day's footage — swap in Editor."}
+              </div>
+            </div>
           ) : activeSlot?.mediaType === "still_photo" ? (
             <img
               key={activeSlot.proxyPath}
@@ -268,12 +278,15 @@ function ReferencePreviewModal({
         </div>
         <div className="flex items-stretch gap-1.5 overflow-x-auto pb-1">
           {refMatch.slots.map((s) => {
+            const isBlank = Boolean(s.unfilled || !s.proxyPath);
             const isStill = s.mediaType === "still_photo";
             const isActive = s.slotIndex === activeSlotIdx;
-            const isFlagged = flaggedSet.has(s.slotIndex);
-            const frameUrl = `/api/frame?path=${encodeURIComponent(s.keyframePath || s.proxyPath)}&t=${
-              s.keyframePath || isStill ? "0.00" : (s.sourceInSec + s.durationSec * 0.5).toFixed(2)
-            }`;
+            const isFlagged = flaggedSet.has(s.slotIndex) || isBlank;
+            const frameUrl = !isBlank
+              ? `/api/frame?path=${encodeURIComponent(s.keyframePath || s.proxyPath)}&t=${
+                  s.keyframePath || isStill ? "0.00" : (s.sourceInSec + s.durationSec * 0.5).toFixed(2)
+                }`
+              : "";
             return (
               <div
                 key={s.slotIndex}
@@ -282,7 +295,7 @@ function ReferencePreviewModal({
                   e.preventDefault();
                   onToggleFlag(s.slotIndex);
                 }}
-                title={`Slot #${s.slotIndex + 1} (${s.durationSec.toFixed(2)}s) · ${s.filename} — Click to seek preview · Right-click or check box to flag for replacement in Editor`}
+                title={`Slot #${s.slotIndex + 1} (${s.durationSec.toFixed(2)}s) · ${isBlank ? "BLANK SLOT" : s.filename} — Click to seek preview · Right-click or check box to flag for replacement in Editor`}
                 className={`shrink-0 w-[108px] text-left rounded-lg border p-1 space-y-1 transition-colors cursor-pointer select-none ${
                   isFlagged
                     ? isActive
@@ -294,7 +307,13 @@ function ReferencePreviewModal({
                 }`}
               >
                 <div className="relative h-14 w-full bg-black rounded overflow-hidden">
-                  <img alt={s.filename} loading="lazy" src={frameUrl} className="w-full h-full object-cover" />
+                  {isBlank ? (
+                    <div className="w-full h-full bg-violet-950/60 flex items-center justify-center text-[9px] font-bold text-violet-200">
+                      BLANK
+                    </div>
+                  ) : (
+                    <img alt={s.filename} loading="lazy" src={frameUrl} className="w-full h-full object-cover" />
+                  )}
                   <span className="absolute top-0.5 left-0.5 px-1 rounded bg-black/80 text-[9px] font-bold text-white">
                     #{s.slotIndex + 1}
                   </span>
@@ -704,7 +723,14 @@ export function BatchFactoryWorkspace() {
             const flagged = flaggedSlotsByRef[target.refId] ?? [];
             const startSlot = flagged.length > 0 ? flagged[0] : slotIdx;
             void openInEditor(
-              { kind: "reference", refId: target.refId, framingMode, hookText, flaggedSlotIndices: flagged, allowManualTemplate: !target.aiCastReady },
+              {
+                kind: "reference",
+                refId: target.refId,
+                framingMode,
+                hookText,
+                flaggedSlotIndices: flagged,
+                blankTemplate: !target.aiCastReady,
+              },
               target.title,
               startSlot
             );
@@ -766,9 +792,6 @@ export function BatchFactoryWorkspace() {
             dayName={board.dayName}
             busy={!!busy}
             onPreview={(refId) => openPreview(refId)}
-            onPopulateAndOpen={(ref) =>
-              void openInEditor({ kind: "reference", refId: ref.refId, framingMode, hookText, allowManualTemplate: true }, ref.title, 0)
-            }
             onOpenBlankTemplate={(ref) =>
               void openInEditor(
                 {
@@ -776,8 +799,7 @@ export function BatchFactoryWorkspace() {
                   refId: ref.refId,
                   framingMode,
                   hookText,
-                  allowManualTemplate: true,
-                  flaggedSlotIndices: ref.slots.map((s) => s.slotIndex),
+                  blankTemplate: true,
                 },
                 `${ref.title} (Blank Template)`,
                 0
@@ -830,17 +852,28 @@ export function BatchFactoryWorkspace() {
                         <div className="font-semibold text-sm">{ref.title}</div>
                         <div className="text-[11px] text-slate-400">{ref.pacingSummary}</div>
                       </div>
-                      <span
-                        className={`px-2 py-0.5 rounded border font-bold shrink-0 ${
-                          ref.fitBadge === "NEEDS_STAGE_B"
-                            ? "bg-amber-500/15 text-amber-300 border-amber-500/40"
-                            : "bg-emerald-500/20 text-emerald-300 border-emerald-500/40"
-                        }`}
-                      >
-                        {ref.stageBVerified
-                          ? `${ref.fitScore}% AI Fit · ${ref.matchedSlots}/${ref.totalSlots}`
-                          : `~${ref.fitScore}% Pacing · ${ref.matchedSlots}/${ref.totalSlots}`}
-                      </span>
+                      <div className="flex flex-col items-end gap-1 shrink-0">
+                        <span
+                          className={`px-2 py-0.5 rounded border font-bold ${
+                            ref.partialCast
+                              ? "bg-violet-500/20 text-violet-200 border-violet-400/50"
+                              : ref.fitBadge === "NEEDS_STAGE_B"
+                                ? "bg-amber-500/15 text-amber-300 border-amber-500/40"
+                                : "bg-emerald-500/20 text-emerald-300 border-emerald-500/40"
+                          }`}
+                        >
+                          {ref.partialCast
+                            ? `Partial · ${ref.filledSlots ?? ref.matchedSlots}/${ref.totalSlots} AI · ${ref.blankSlots ?? 0} Blank`
+                            : ref.stageBVerified
+                              ? `${ref.fitScore}% AI Fit · ${ref.matchedSlots}/${ref.totalSlots}`
+                              : `~${ref.fitScore}% Pacing · ${ref.matchedSlots}/${ref.totalSlots}`}
+                        </span>
+                        {ref.criticReviewed && (
+                          <span className="px-1.5 py-0.5 rounded bg-sky-500/15 border border-sky-400/40 text-sky-200 text-[9px] font-semibold">
+                            ✓ Critic + Paired Ref
+                          </span>
+                        )}
+                      </div>
                     </div>
                     <div className="flex items-center gap-1.5 overflow-x-auto">
                       <Thumb
@@ -861,24 +894,22 @@ export function BatchFactoryWorkspace() {
                       ))}
                     </div>
                     {inspectRefId === ref.refId && (
-                      <div className="max-h-60 overflow-auto border-t border-studio-border pt-2 space-y-1.5 text-[11px] text-slate-300">
+                      <div className="max-h-96 overflow-auto border-t border-studio-border pt-2 space-y-2 text-[11px] text-slate-300">
                         {ref.aiReason && (
                           <div className="text-[10px] text-emerald-300 bg-emerald-500/10 border border-emerald-500/20 rounded px-2 py-1">
                             {ref.aiReason}
                           </div>
                         )}
                         {ref.slots.map((s) => (
-                          <div key={s.slotIndex} className="space-y-0.5 border-b border-studio-border/40 pb-1">
-                            <div className="flex justify-between gap-2">
-                              <span>
-                                #{s.slotIndex + 1} ({Math.round(s.durationSec * 1000)}ms{s.roleLabel ? ` · ${s.roleLabel}` : ""})
-                              </span>
-                              <span className="font-mono text-slate-400">
-                                {s.filename} {s.mediaType === "still_photo" ? "[still]" : `[${s.sourceInSec.toFixed(1)}–${s.sourceOutSec.toFixed(1)}s]`}
-                              </span>
-                            </div>
-                            {s.reason && <div className="text-[10px] text-slate-400">{s.reason}</div>}
-                          </div>
+                          <SlotGlassBoxRow
+                            key={s.slotIndex}
+                            dayFolder={dir}
+                            refId={ref.refId}
+                            refVideoPath={ref.refVideoPath}
+                            refRotation={ref.rotation}
+                            slot={s}
+                            onSaved={() => void loadBoard(dir)}
+                          />
                         ))}
                       </div>
                     )}
@@ -923,9 +954,6 @@ export function BatchFactoryWorkspace() {
               dayName={board.dayName}
               busy={!!busy}
               onPreview={(refId) => openPreview(refId)}
-              onPopulateAndOpen={(ref) =>
-                void openInEditor({ kind: "reference", refId: ref.refId, framingMode, hookText, allowManualTemplate: true }, ref.title, 0)
-              }
               onOpenBlankTemplate={(ref) =>
                 void openInEditor(
                   {
@@ -933,8 +961,7 @@ export function BatchFactoryWorkspace() {
                     refId: ref.refId,
                     framingMode,
                     hookText,
-                    allowManualTemplate: true,
-                    flaggedSlotIndices: ref.slots.map((s) => s.slotIndex),
+                    blankTemplate: true,
                   },
                   `${ref.title} (Blank Template)`,
                   0

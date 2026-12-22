@@ -1,7 +1,7 @@
-import { Blueprint } from "./Blueprint";
+import { Blueprint, turnStyle } from "./Blueprint";
 import React, { useEffect, useRef, useState } from "react";
 import { Pin, Activity, Film, Volume2, Sparkles, Clock } from "lucide-react";
-import type { AudioContract, FormatEngine, ReferenceCard } from "@shared/refSchema";
+import type { AudioContract, FormatEngine, ReferenceCard, RefSlotSpec } from "@shared/refSchema";
 import { resolveMediaUrl } from "../../utils/mediaUrl";
 import { useStudioStore } from "../../state/useStudioStore";
 
@@ -24,6 +24,8 @@ export const CraftCardDetail: React.FC<{ card: ReferenceCard }> = ({ card }) => 
   const [allowableSubs, setAllowableSubs] = useState(card.humanSpec?.allowableSubstitutions || "");
   const [hardDisqualifiers, setHardDisqualifiers] = useState(card.humanSpec?.hardDisqualifiers || "");
   const [saveState, setSaveState] = useState("");
+  const [showSlotSpecs, setShowSlotSpecs] = useState(false);
+  const [slotDrafts, setSlotDrafts] = useState<Record<number, { visualIntent: string; mustHave: string; rejectIf: string; saved?: string }>>({});
 
   useEffect(() => {
     setFormatEngine(card.formatEngine ?? "");
@@ -33,7 +35,36 @@ export const CraftCardDetail: React.FC<{ card: ReferenceCard }> = ({ card }) => 
     setAllowableSubs(card.humanSpec?.allowableSubstitutions || "");
     setHardDisqualifiers(card.humanSpec?.hardDisqualifiers || "");
     setSaveState("");
+    setSlotDrafts({});
   }, [card.refId]);
+
+  const saveSingleSlotSpec = async (slotIndex: number) => {
+    const existing = card.slotSpecs?.find((s) => s.slotIndex === slotIndex);
+    const d = slotDrafts[slotIndex] ?? {
+      visualIntent: existing?.visualIntent ?? "",
+      mustHave: existing?.mustHave ?? "",
+      rejectIf: existing?.rejectIf ?? "",
+    };
+    setSlotDrafts((prev) => ({ ...prev, [slotIndex]: { ...d, saved: "Saving…" } }));
+    try {
+      const res = await fetch(`/api/references/${encodeURIComponent(card.refId)}/slot-spec`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          slotIndex,
+          visualIntent: d.visualIntent.trim(),
+          mustHave: d.mustHave.trim(),
+          rejectIf: d.rejectIf.trim(),
+          updatedBy: "human",
+        }),
+      });
+      if (!res.ok) throw new Error((await res.json()).error || res.statusText);
+      await loadReferenceDetail(card.refId);
+      setSlotDrafts((prev) => ({ ...prev, [slotIndex]: { ...d, saved: "✓ Saved" } }));
+    } catch (e: any) {
+      setSlotDrafts((prev) => ({ ...prev, [slotIndex]: { ...d, saved: `Err: ${e.message}` } }));
+    }
+  };
 
   const saveTasteSpec = async () => {
     setSaveState("Saving…");
@@ -387,6 +418,102 @@ export const CraftCardDetail: React.FC<{ card: ReferenceCard }> = ({ card }) => 
                 className="h-28 max-w-none rounded"
               />
             </div>
+          </div>
+        )}
+
+        {/* Per-Slot AI/Human Visual Understanding (Glass-Box Reference Specs) */}
+        {card.telemetry.cuts.length > 0 && (
+          <div className="rounded-lg border border-studio-border bg-studio-bg/60 p-3 space-y-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <div>
+                <div className="text-[11px] font-bold uppercase tracking-wider text-violet-300">
+                  Per-Slot Visual Understanding ({(card.slotSpecs ?? []).length}/{card.telemetry.cuts.length} Specified)
+                </div>
+                <div className="text-[10px] text-slate-400">
+                  Audit or edit what AI thinks each cut does visually &amp; emotionally — persisted to ref.json for every future day.
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowSlotSpecs((v) => !v)}
+                className="px-2.5 py-1 rounded bg-studio-panel border border-studio-border text-[11px] text-slate-200 hover:border-violet-400"
+              >
+                {showSlotSpecs ? "▾ Hide Slots" : `▸ Audit ${card.telemetry.cuts.length} Slots`}
+              </button>
+            </div>
+            {showSlotSpecs && (
+              <div className="space-y-2 max-h-96 overflow-auto pr-1">
+                {card.telemetry.cuts.map((cut, i) => {
+                  const spec: RefSlotSpec | undefined = card.slotSpecs?.find((s) => s.slotIndex === i);
+                  const d = slotDrafts[i] ?? {
+                    visualIntent: spec?.visualIntent ?? "",
+                    mustHave: spec?.mustHave ?? "",
+                    rejectIf: spec?.rejectIf ?? "",
+                  };
+                  const setD = (patch: Partial<typeof d>) =>
+                    setSlotDrafts((prev) => ({ ...prev, [i]: { ...d, ...patch, saved: undefined } }));
+                  const thumbT = (cut.relSec + Math.min(0.2, cut.shotDurSec * 0.3)).toFixed(2);
+                  return (
+                    <div key={i} className="flex gap-2.5 items-start rounded border border-studio-border/70 bg-studio-panel/60 p-2">
+                      <div
+                        style={{ position: "relative", width: 44, height: 68, overflow: "hidden", flexShrink: 0 }}
+                        className="rounded border border-violet-400/40 bg-black"
+                      >
+                        <img
+                          alt=""
+                          loading="lazy"
+                          src={`/api/frame?path=${encodeURIComponent(card.files.excerptProxyPath)}&t=${thumbT}`}
+                          style={turnStyle(card.telemetry.rotation)}
+                          className="w-full h-full object-cover"
+                        />
+                        <span className="absolute bottom-0.5 left-0.5 px-1 rounded bg-black/80 text-[8px] font-bold text-white">
+                          #{i + 1}
+                        </span>
+                      </div>
+                      <div className="flex-1 min-w-0 space-y-1">
+                        <div className="flex items-center justify-between gap-2 text-[10px]">
+                          <span className="font-mono text-slate-300">
+                            Slot #{i + 1} · {cut.relSec.toFixed(2)}s ({cut.shotDurSec.toFixed(2)}s)
+                          </span>
+                          <div className="flex items-center gap-1.5">
+                            {spec?.updatedBy && (
+                              <span className="text-[9px] text-slate-400">by {spec.updatedBy}</span>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => void saveSingleSlotSpec(i)}
+                              className="px-2 py-0.5 rounded bg-violet-500/20 border border-violet-400/50 text-violet-200 hover:bg-violet-500/30 font-semibold"
+                            >
+                              {d.saved || "Save"}
+                            </button>
+                          </div>
+                        </div>
+                        <input
+                          value={d.visualIntent}
+                          onChange={(e) => setD({ visualIntent: e.target.value })}
+                          placeholder="Visual/story intent of this cut…"
+                          className="w-full bg-studio-bg border border-studio-border rounded px-2 py-1 text-[10px] text-white"
+                        />
+                        <div className="grid grid-cols-1 md:grid-cols-2 gap-1">
+                          <input
+                            value={d.mustHave}
+                            onChange={(e) => setD({ mustHave: e.target.value })}
+                            placeholder="Must have…"
+                            className="bg-studio-bg border border-studio-border rounded px-2 py-0.5 text-[10px] text-emerald-200"
+                          />
+                          <input
+                            value={d.rejectIf}
+                            onChange={(e) => setD({ rejectIf: e.target.value })}
+                            placeholder="Reject if…"
+                            className="bg-studio-bg border border-studio-border rounded px-2 py-0.5 text-[10px] text-rose-200"
+                          />
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
           </div>
         )}
       </div>

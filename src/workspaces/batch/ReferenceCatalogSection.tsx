@@ -28,7 +28,6 @@ interface ReferenceCatalogSectionProps {
   dayName: string;
   busy: boolean;
   onPreview: (refId: string) => void;
-  onPopulateAndOpen: (ref: CatalogTemplateRef) => void;
   onOpenBlankTemplate: (ref: CatalogTemplateRef) => void;
 }
 
@@ -39,7 +38,6 @@ export function ReferenceCatalogSection({
   dayName,
   busy,
   onPreview,
-  onPopulateAndOpen,
   onOpenBlankTemplate,
 }: ReferenceCatalogSectionProps) {
   const [expanded, setExpanded] = useState(true);
@@ -90,8 +88,8 @@ export function ReferenceCatalogSection({
             1B. Choose Any Reference Template ({refs.length} More in Vault)
           </h4>
           <p className="text-[11px] text-slate-400">
-            Pick any stored blueprint — open auto-populated with {dayName}&apos;s matched clips, or open as pre-chopped{" "}
-            <span className="text-rose-300 font-semibold">Blank Slots</span> (exact timing + music, all slots flagged for 1-click swap in Editor).
+            Un-cast Vault blueprints — zero blind-JS clip guessing. Open as a truly empty{" "}
+            <span className="text-rose-300 font-semibold">Blank Template</span> (exact cut grid + reference music, neutral dark slots flagged for 1-click swap in Editor) or copy an AI Cast prompt.
           </p>
         </div>
         <button
@@ -200,38 +198,29 @@ export function ReferenceCatalogSection({
                         onClick={() => onPreview(r.refId)}
                         className="px-2 py-1.5 rounded bg-studio-panel border border-studio-border text-slate-200 text-[11px] font-semibold hover:border-studio-marigold"
                       >
-                        ▶ Preview
-                      </button>
-                      <button
-                        type="button"
-                        disabled={busy || r.slots.length === 0}
-                        onClick={() => onPopulateAndOpen(r)}
-                        title="Open in Editor populated with this day's matched clips + timing + music"
-                        className="flex-1 px-2 py-1.5 rounded bg-studio-marigold/90 hover:bg-studio-marigold text-black text-[11px] font-bold disabled:opacity-40"
-                      >
-                        ✎ Populate
+                        ▶ Preview Ref
                       </button>
                       <button
                         type="button"
                         disabled={busy || r.slots.length === 0}
                         onClick={() => onOpenBlankTemplate(r)}
-                        title="Open in Editor with exact timing + music and every slot flagged CHANGE for manual swap"
-                        className="px-2 py-1.5 rounded bg-rose-500/15 border border-rose-500/40 text-rose-200 hover:bg-rose-500/25 text-[11px] font-semibold disabled:opacity-40"
+                        title="Open in Editor with exact cut timing + music and neutral BLANK slots (no blind-JS guesses)"
+                        className="flex-1 px-2 py-1.5 rounded bg-rose-500/15 border border-rose-500/40 text-rose-200 hover:bg-rose-500/25 text-[11px] font-semibold disabled:opacity-40"
                       >
-                        ⬚ Blank Slots
+                        ⬚ Blank Template →
                       </button>
                       <button
                         type="button"
                         onClick={() => {
-                          const prompt = `Cast "${r.title}" (${r.refId}) for ${dayName} from its Stage-B audited clip_index.json, verify slots via verify_audit_slots.py, and update day_audit.json.`;
+                          const prompt = `Cast "${r.title}" (${r.refId}) for ${dayName} from its Stage-B audited clip_index.json (partial cast allowed — leave non-matching slots BLANK with whyLeftBlank), run paired Ref-vs-Candidate verify_audit_slots.py + Critic pass, and commit via studio_commit_day_audit.`;
                           void navigator.clipboard?.writeText(prompt);
                           setCopiedId(r.refId);
                           setTimeout(() => setCopiedId((cur) => (cur === r.refId ? null : cur)), 1800);
                         }}
-                        title="Copy AI Cast Prompt for this specific reference"
-                        className="px-2 py-1.5 rounded bg-studio-panel border border-studio-border text-slate-400 hover:text-white hover:border-studio-marigold text-[10px]"
+                        title="Copy AI Cast Prompt (supports Partial Cast + Paired Ref Critic)"
+                        className="px-2 py-1.5 rounded bg-studio-panel border border-studio-border text-slate-300 hover:text-white hover:border-studio-marigold text-[10px]"
                       >
-                        {copiedId === r.refId ? "✓" : "AI Cast"}
+                        {copiedId === r.refId ? "✓ Copied" : "AI Cast Prompt"}
                       </button>
                     </div>
                   </div>
