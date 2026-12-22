@@ -7,7 +7,9 @@ Turn raw local proxy folders (`media/hrp-proxies/<day>`, gym clips, explainer ta
 
 ## Primary Files
 - **Contract:** `shared/clipIndexSchema.ts` (`DayClipIndexSchema`, `ClipAssetIndexSchema`, `ClipSelectAtomSchema`, `YapCandidateSchema`)
-- **Scanner Engine:** `python/clip_scanner.py` (FFprobe, `mlx_whisper`, Apple Vision face pass, optical-flow camera motion & dead-zone quarantine, sub-atom slicing)
+- **Scanner Engine:** `python/clip_scanner.py` (FFprobe, 1-load `mlx_whisper`, 16-clip batched Apple Vision face pass, optical-flow camera motion & dead-zone quarantine, sub-atom slicing)
+- **SQLite Media Brain:** `python/media_brain.py` (`data/library.db` SQLite + FTS5 across `outdoor`, `fitness`, `reflection`, `explainer` with persistent `visualVetted`/`rejectedAsset` flags)
+- **Bulk Cloud Tagger (Opt-In CLI):** `scripts/tag_library_batch.py` (`gemini-4-hydrogen`, `thinking_level="low"`, Batch API `prepare`/`submit`/`apply` — never invoked during local M1 scans)
 - **Apple Vision ANE Helper:** `python/vision_face_detect.swift` (compiled native helper for face bounding boxes)
 - **Dailies Builder:** `python/dailies_builder.py` (builds compact 5-role Dailies `.mp4` reels for multimodal AI inspection)
 - **Server Orchestrator:** `server/indexOrchestrator.ts` (manages scan jobs and manual clip overrides)

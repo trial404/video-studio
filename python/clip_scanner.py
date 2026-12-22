@@ -46,10 +46,12 @@ from common import (
     parse_json_args,
     probe_media_summary,
 )
+from media_brain import search_media_brain, sync_all_roots_to_brain, sync_day_index_to_brain
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 VISION_SWIFT_SRC = Path(__file__).resolve().parent / "vision_face_detect.swift"
 VISION_FACE_BIN = REPO_ROOT / "data" / "cache" / "vision_face_detect"
+VISION_BATCH_CLIPS = 16
 _VISION_COMPILE_LOCK = threading.Lock()
 _VISION_READY: Optional[Path] = None
 _VISION_CHECKED = False
@@ -58,6 +60,8 @@ HARVEST_BANK_DIR = SOUND_BANK_DIR
 DEFAULT_LIBRARY_ROOTS = [
     HRP_PROXIES_DIR,
     PERSONAL_BRAND_MEDIA / "training-proxies",
+    PERSONAL_BRAND_MEDIA / "curiosity-proxies",
+    PERSONAL_BRAND_MEDIA / "explainer-proxies",
 ]
 STILL_EXTS = {".jpg", ".jpeg", ".png", ".webp"}
 
@@ -134,7 +138,7 @@ def _detect_faces_apple_vision(frame_paths: List[Path]) -> Tuple[Dict[str, Optio
                 [str(bin_path), str(list_path)],
                 capture_output=True,
                 text=True,
-                timeout=30,
+                timeout=max(30, min(180, 15 + len(frame_paths) // 6)),
             )
             if proc.returncode == 0 and proc.stdout.strip():
                 raw = json.loads(proc.stdout.strip().splitlines()[-1])
@@ -395,20 +399,15 @@ def analyze_audio_forensics(
         }
 
 
-def analyze_video_motion_and_faces(
+def extract_video_motion_and_frames(
     video_path: Path,
-    words: List[Dict[str, Any]],
+    vision_out_dir: Path,
+    file_prefix: str = "",
 ) -> Dict[str, Any]:
-    """30-FPS downscaled (160x288) optical flow + Apple Vision ANE face & phone-fumble scanner."""
+    """Pass 1: single-pass cap.grab() optical flow, JPEG cache & Vision frame export (batch-friendly)."""
     cap = cv2.VideoCapture(str(video_path))
     if not cap.isOpened():
-        return {
-            "durationSec": 0.0, "quarantinedZones": [], "horizonTiltDeg": 0.0, "motionClass": "static_subject",
-            "hasTalkingFace": False, "visualPeakSec": 0.5, "focalX": 0.5, "focalY": 0.45,
-            "topThirdBrightness": "medium", "cinematicScore": 50.0, "skinRatio": 0.0,
-            "confidenceFlag": "CONFIRMED_SCENIC_BROLL", "faceDetector": "fallback",
-            "series": {"sampleDt": 0.1, "dx": [], "dy": [], "mag": [], "topMag": [], "botMag": [], "delta": [], "fgRatio": [], "faces": []},
-        }
+        return {"opened": False}
 
     fps = cap.get(cv2.CAP_PROP_FPS) or 24.0
     vid_w = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH) or 0)
@@ -438,105 +437,159 @@ def analyze_video_motion_and_faces(
     jpeg_stride = max(1, total_frames // 24) if total_frames > 0 else 15
 
     vision_frames: List[Tuple[int, Path]] = []
-    with tempfile.TemporaryDirectory(prefix="vs_vface_") as td:
-        td_path = Path(td)
-        sample_idx = 0
-        while True:
-            need_metric = frame_idx % metric_every == 0 and len(metric_samples) < 5
-            need_flow = frame_idx % step == 0
-            need_jpeg = frame_idx % jpeg_stride == 0 and len(cached_jpegs) < 28
-            if not (need_metric or need_flow or need_jpeg):
-                if not cap.grab():
-                    break
-                frame_idx += 1
-                continue
-
-            ret, frame = cap.read()
-            if not ret:
+    prefix = f"{file_prefix}_" if file_prefix else ""
+    sample_idx = 0
+    while True:
+        need_metric = frame_idx % metric_every == 0 and len(metric_samples) < 5
+        need_flow = frame_idx % step == 0
+        need_jpeg = frame_idx % jpeg_stride == 0 and len(cached_jpegs) < 28
+        if not (need_metric or need_flow or need_jpeg):
+            if not cap.grab():
                 break
-            if need_jpeg:
-                fh, fw = frame.shape[:2]
-                kw = min(540, fw)
-                kh = max(1, int(round(kw * fh / max(1, fw))))
-                small_kf = cv2.resize(frame, (kw, kh), interpolation=cv2.INTER_AREA) if kw < fw else frame
-                ts_kf = round(frame_idx / max(1.0, fps), 2)
-                ok_enc, buf = cv2.imencode(".jpg", small_kf, [int(cv2.IMWRITE_JPEG_QUALITY), 85])
-                if ok_enc:
-                    cached_jpegs.append((ts_kf, buf.tobytes()))
-                metric_series.append((ts_kf, _frame_visual_metrics(small_kf)))
-            if need_metric and not need_jpeg:
-                metric_samples.append(_frame_visual_metrics(frame))
-            if not need_flow:
-                frame_idx += 1
-                continue
-
-            small = cv2.resize(frame, (160, 288), interpolation=cv2.INTER_AREA)
-            gray = cv2.cvtColor(small, cv2.COLOR_BGR2GRAY)
-            hsv = cv2.cvtColor(small, cv2.COLOR_BGR2HSV)
-            h_hist = cv2.calcHist([hsv], [0], None, [16], [0, 180]).flatten()
-            s_hist = cv2.calcHist([hsv], [1], None, [16], [0, 256]).flatten()
-            hv = np.concatenate([h_hist, s_hist]).astype(np.float32)
-            hv_norm = float(np.linalg.norm(hv))
-            if hv_norm > 1e-6:
-                hv = hv / hv_norm
-            hist_series.append(hv)
-
-            if prev_gray is not None:
-                flow = cv2.calcOpticalFlowFarneback(prev_gray, gray, None, 0.5, 2, 11, 2, 5, 1.1, 0)
-                dx = float(np.median(flow[..., 0]))
-                dy = float(np.median(flow[..., 1]))
-                fmag = np.sqrt(flow[..., 0] ** 2 + flow[..., 1] ** 2)
-                mag = float(np.mean(fmag))
-                top_mag = float(np.mean(fmag[:96, :]))
-                bot_mag = float(np.mean(fmag[192:, :]))
-                p90 = float(np.percentile(fmag, 90))
-                p20 = float(np.percentile(fmag, 20))
-                fg_ratio = p90 / max(0.08, p20)
-                diff = float(np.mean(np.abs(gray.astype(np.float32) - prev_gray.astype(np.float32))) / 255.0)
-                dx_series.append(dx)
-                dy_series.append(dy)
-                mag_series.append(mag)
-                top_mag_series.append(top_mag)
-                bot_mag_series.append(bot_mag)
-                delta_series.append(diff)
-                fg_ratio_series.append(fg_ratio)
-            else:
-                dx_series.append(0.0)
-                dy_series.append(0.0)
-                mag_series.append(0.0)
-                top_mag_series.append(0.0)
-                bot_mag_series.append(0.0)
-                delta_series.append(0.0)
-                fg_ratio_series.append(1.0)
-
-            # Save compact RGB frame at ~2.2 fps for single-call Apple Vision ANE face pass
-            if sample_idx % face_stride == 0:
-                fp = td_path / f"f_{sample_idx:05d}.jpg"
-                fh, fw = frame.shape[:2]
-                tw = 240
-                th = max(135, int(round(tw * fh / max(1, fw))))
-                cv2.imwrite(str(fp), cv2.resize(frame, (tw, th), interpolation=cv2.INTER_AREA), [int(cv2.IMWRITE_JPEG_QUALITY), 82])
-                vision_frames.append((sample_idx, fp))
-
-            if len(tilt_samples) < 5:
-                edges = cv2.Canny(gray, 60, 150)
-                lines = cv2.HoughLinesP(edges, 1, math.pi / 180.0, threshold=35, minLineLength=45, maxLineGap=8)
-                if lines is not None:
-                    for line in lines[:8]:
-                        x1, y1, x2, y2 = np.asarray(line).reshape(-1)[:4]
-                        if abs(x2 - x1) > 20:
-                            ang = math.degrees(math.atan2(y2 - y1, x2 - x1))
-                            if -12.0 <= ang <= 12.0:
-                                tilt_samples.append(ang)
-
-            prev_gray = gray
-            sample_idx += 1
             frame_idx += 1
+            continue
 
-        cap.release()
+        ret, frame = cap.read()
+        if not ret:
+            break
+        if need_jpeg:
+            fh, fw = frame.shape[:2]
+            kw = min(540, fw)
+            kh = max(1, int(round(kw * fh / max(1, fw))))
+            small_kf = cv2.resize(frame, (kw, kh), interpolation=cv2.INTER_AREA) if kw < fw else frame
+            ts_kf = round(frame_idx / max(1.0, fps), 2)
+            ok_enc, buf = cv2.imencode(".jpg", small_kf, [int(cv2.IMWRITE_JPEG_QUALITY), 85])
+            if ok_enc:
+                cached_jpegs.append((ts_kf, buf.tobytes()))
+            metric_series.append((ts_kf, _frame_visual_metrics(small_kf)))
+        if need_metric and not need_jpeg:
+            metric_samples.append(_frame_visual_metrics(frame))
+        if not need_flow:
+            frame_idx += 1
+            continue
 
-        # Run ONE Apple Vision ANE call across all sampled frames for this clip
-        vision_map, vision_ok, vision_err = _detect_faces_apple_vision([p for _, p in vision_frames])
+        small = cv2.resize(frame, (160, 288), interpolation=cv2.INTER_AREA)
+        gray = cv2.cvtColor(small, cv2.COLOR_BGR2GRAY)
+        hsv = cv2.cvtColor(small, cv2.COLOR_BGR2HSV)
+        h_hist = cv2.calcHist([hsv], [0], None, [16], [0, 180]).flatten()
+        s_hist = cv2.calcHist([hsv], [1], None, [16], [0, 256]).flatten()
+        hv = np.concatenate([h_hist, s_hist]).astype(np.float32)
+        hv_norm = float(np.linalg.norm(hv))
+        if hv_norm > 1e-6:
+            hv = hv / hv_norm
+        hist_series.append(hv)
+
+        if prev_gray is not None:
+            flow = cv2.calcOpticalFlowFarneback(prev_gray, gray, None, 0.5, 2, 11, 2, 5, 1.1, 0)
+            dx = float(np.median(flow[..., 0]))
+            dy = float(np.median(flow[..., 1]))
+            fmag = np.sqrt(flow[..., 0] ** 2 + flow[..., 1] ** 2)
+            mag = float(np.mean(fmag))
+            top_mag = float(np.mean(fmag[:96, :]))
+            bot_mag = float(np.mean(fmag[192:, :]))
+            p90 = float(np.percentile(fmag, 90))
+            p20 = float(np.percentile(fmag, 20))
+            fg_ratio = p90 / max(0.08, p20)
+            diff = float(np.mean(np.abs(gray.astype(np.float32) - prev_gray.astype(np.float32))) / 255.0)
+            dx_series.append(dx)
+            dy_series.append(dy)
+            mag_series.append(mag)
+            top_mag_series.append(top_mag)
+            bot_mag_series.append(bot_mag)
+            delta_series.append(diff)
+            fg_ratio_series.append(fg_ratio)
+        else:
+            dx_series.append(0.0)
+            dy_series.append(0.0)
+            mag_series.append(0.0)
+            top_mag_series.append(0.0)
+            bot_mag_series.append(0.0)
+            delta_series.append(0.0)
+            fg_ratio_series.append(1.0)
+
+        # Save compact RGB frame at ~1.8 fps for batched Apple Vision ANE face pass
+        if sample_idx % face_stride == 0:
+            fp = vision_out_dir / f"{prefix}f_{sample_idx:05d}.jpg"
+            fh, fw = frame.shape[:2]
+            tw = 240
+            th = max(135, int(round(tw * fh / max(1, fw))))
+            cv2.imwrite(str(fp), cv2.resize(frame, (tw, th), interpolation=cv2.INTER_AREA), [int(cv2.IMWRITE_JPEG_QUALITY), 82])
+            vision_frames.append((sample_idx, fp))
+
+        if len(tilt_samples) < 5:
+            edges = cv2.Canny(gray, 60, 150)
+            lines = cv2.HoughLinesP(edges, 1, math.pi / 180.0, threshold=35, minLineLength=45, maxLineGap=8)
+            if lines is not None:
+                for line in lines[:8]:
+                    x1, y1, x2, y2 = np.asarray(line).reshape(-1)[:4]
+                    if abs(x2 - x1) > 20:
+                        ang = math.degrees(math.atan2(y2 - y1, x2 - x1))
+                        if -12.0 <= ang <= 12.0:
+                            tilt_samples.append(ang)
+
+        prev_gray = gray
+        sample_idx += 1
+        frame_idx += 1
+
+    cap.release()
+    return {
+        "opened": True,
+        "fps": fps,
+        "vid_w": vid_w,
+        "vid_h": vid_h,
+        "duration_sec": duration_sec,
+        "sample_dt": sample_dt,
+        "dx_series": dx_series,
+        "dy_series": dy_series,
+        "mag_series": mag_series,
+        "top_mag_series": top_mag_series,
+        "bot_mag_series": bot_mag_series,
+        "delta_series": delta_series,
+        "fg_ratio_series": fg_ratio_series,
+        "hist_series": hist_series,
+        "tilt_samples": tilt_samples,
+        "metric_samples": metric_samples,
+        "metric_series": metric_series,
+        "cached_jpegs": cached_jpegs,
+        "vision_frames": vision_frames,
+    }
+
+
+def finalize_video_motion_and_faces(
+    raw: Dict[str, Any],
+    words: List[Dict[str, Any]],
+    vision_map: Dict[str, Optional[Dict[str, float]]],
+    vision_ok: bool,
+    vision_err: Optional[str],
+) -> Dict[str, Any]:
+    """Pass 2: merge batched Apple Vision face detections into quarantine, motion & confidence metadata."""
+    if not raw.get("opened"):
+        return {
+            "durationSec": 0.0, "quarantinedZones": [], "horizonTiltDeg": 0.0, "motionClass": "static_subject",
+            "hasTalkingFace": False, "visualPeakSec": 0.5, "focalX": 0.5, "focalY": 0.45,
+            "topThirdBrightness": "medium", "cinematicScore": 50.0, "skinRatio": 0.0,
+            "confidenceFlag": "CONFIRMED_SCENIC_BROLL", "faceDetector": "fallback",
+            "series": {"sampleDt": 0.1, "dx": [], "dy": [], "mag": [], "topMag": [], "botMag": [], "delta": [], "fgRatio": [], "faces": []},
+        }
+
+    fps = raw["fps"]
+    vid_w = raw["vid_w"]
+    vid_h = raw["vid_h"]
+    duration_sec = raw["duration_sec"]
+    sample_dt = raw["sample_dt"]
+    dx_series = raw["dx_series"]
+    dy_series = raw["dy_series"]
+    mag_series = raw["mag_series"]
+    top_mag_series = raw["top_mag_series"]
+    bot_mag_series = raw["bot_mag_series"]
+    delta_series = raw["delta_series"]
+    fg_ratio_series = raw["fg_ratio_series"]
+    hist_series = raw["hist_series"]
+    tilt_samples = raw["tilt_samples"]
+    metric_samples = raw["metric_samples"]
+    metric_series = raw["metric_series"]
+    cached_jpegs = raw["cached_jpegs"]
+    vision_frames = raw["vision_frames"]
 
     face_boxes: List[Optional[Dict[str, float]]] = [None] * len(mag_series)
     last_box: Optional[Dict[str, float]] = None
@@ -709,6 +762,19 @@ def analyze_video_motion_and_faces(
             "faces": face_boxes,
         },
     }
+
+
+def analyze_video_motion_and_faces(
+    video_path: Path,
+    words: List[Dict[str, Any]],
+) -> Dict[str, Any]:
+    """Single-clip wrapper: optical flow + Apple Vision ANE face & phone-fumble scanner."""
+    with tempfile.TemporaryDirectory(prefix="vs_vface_") as td:
+        raw = extract_video_motion_and_frames(video_path, Path(td))
+        if not raw.get("opened"):
+            return finalize_video_motion_and_faces(raw, words, {}, False, None)
+        vision_map, vision_ok, vision_err = _detect_faces_apple_vision([p for _, p in raw["vision_frames"]])
+        return finalize_video_motion_and_faces(raw, words, vision_map, vision_ok, vision_err)
 
 
 def _export_keyframe_jpg(
@@ -1458,49 +1524,74 @@ def cmd_scan_day(jargs: Dict[str, Any]) -> Dict[str, Any]:
     day_wav_td = tempfile.TemporaryDirectory(prefix="vs_day_wav_")
     day_wav_dir = Path(day_wav_td.name)
 
-    def scan_one_video(vp: Path) -> Tuple[str, Path, float, Dict[str, Any], Dict[str, Any], Dict[str, Any], bool]:
+    def extract_one_video(vp: Path, vdir: Path) -> Tuple[str, Path, float, Dict[str, Any], Dict[str, Any], Dict[str, Any]]:
         aid = vp.stem
-        vis = analyze_video_motion_and_faces(vp, [])
-        dur = float(vis.get("durationSec") or 0.0)
-        info = {"width": vis.get("width") or 0, "height": vis.get("height") or 0, "fps": vis.get("sourceFps") or 30.0} if dur > 0 else probe_media_summary(vp)
+        raw_vis = extract_video_motion_and_frames(vp, vdir, file_prefix=aid)
+        dur = float(raw_vis.get("duration_sec") or 0.0)
+        info = (
+            {"width": raw_vis.get("vid_w") or 0, "height": raw_vis.get("vid_h") or 0, "fps": raw_vis.get("fps") or 30.0}
+            if dur > 0
+            else probe_media_summary(vp)
+        )
         dur = dur or float(info.get("durationSec") or 0.0)
         shared_wav = day_wav_dir / f"{aid}.wav"
         aud = analyze_audio_forensics(vp, aid, dur, skip_whisper=True, harvest_dir=harvest_dir, keep_wav_path=shared_wav)
-        needs_whisper = (not skip_whisper) and (not aud.get("isDeadSilent")) and (
-            aud.get("hasSpeechEnergy")
-            or vis.get("visionHasFace")
-            or (vis.get("faceDetector") != "apple_vision" and vis["skinRatio"] > 0.085)
-        )
-        if not needs_whisper:
-            shared_wav.unlink(missing_ok=True)
-        return aid, vp, dur, info, aud, vis, bool(needs_whisper)
+        return aid, vp, dur, info, aud, raw_vis
 
     done, face_detector_used, vision_ok_clips, vision_err_clips, first_vision_err = 0, "fallback", 0, 0, None
+    vision_batches_invoked = 0
     whisper_sess = _WhisperStreamSession() if (not skip_whisper and video_files) else None
     with ThreadPoolExecutor(max_workers=4) as pool:
-        v_futs = {pool.submit(scan_one_video, vp): ("video", vp) for vp in video_files}
-        s_futs = {pool.submit(scan_still_photo, sp, grids_dir): ("still", sp) for sp in still_files}
-        all_futs = {**v_futs, **s_futs}
-        for fut in as_completed(all_futs):
-            kind, _path = all_futs[fut]
-            if kind == "video":
-                aid, vp, dur, info, aud, vis, needs_w = fut.result()
-                raw_video_scans[aid] = (vp, dur, info, aud, vis)
-                if vis.get("faceDetector") == "apple_vision":
-                    vision_ok_clips += 1
-                else:
-                    vision_err_clips += 1
-                    if not first_vision_err and vis.get("faceDetectorError"):
-                        first_vision_err = str(vis["faceDetectorError"])
-                if needs_w:
-                    w_src = day_wav_dir / f"{aid}.wav"
-                    cand_p = w_src if w_src.exists() else vp
-                    whisper_candidates.append((aid, cand_p))
-                    if whisper_sess is not None:
-                        whisper_sess.submit(aid, cand_p)
-            else:
-                aid, entry = fut.result()
-                indexed_assets[aid] = entry
+        s_futs = [pool.submit(scan_still_photo, sp, grids_dir) for sp in still_files]
+
+        # Process videos in chunks of VISION_BATCH_CLIPS (16) -> 16x fewer Apple Vision Swift subprocess launches
+        # while still streaming Whisper candidates after every chunk!
+        for chunk_start in range(0, len(video_files), VISION_BATCH_CLIPS):
+            chunk_vids = video_files[chunk_start : chunk_start + VISION_BATCH_CLIPS]
+            with tempfile.TemporaryDirectory(prefix="vs_vface_batch_") as vtd:
+                vdir = Path(vtd)
+                v_futs = [pool.submit(extract_one_video, vp, vdir) for vp in chunk_vids]
+                chunk_extracted: List[Tuple[str, Path, float, Dict[str, Any], Dict[str, Any], Dict[str, Any]]] = []
+                batch_frame_paths: List[Path] = []
+                for fut in as_completed(v_futs):
+                    row = fut.result()
+                    chunk_extracted.append(row)
+                    raw_vis = row[5]
+                    if raw_vis.get("opened"):
+                        batch_frame_paths.extend(p for _, p in (raw_vis.get("vision_frames") or []))
+
+                vision_map, vision_ok, vision_err = _detect_faces_apple_vision(batch_frame_paths) if batch_frame_paths else ({}, True, None)
+                if batch_frame_paths:
+                    vision_batches_invoked += 1
+
+                for aid, vp, dur, info, aud, raw_vis in chunk_extracted:
+                    vis = finalize_video_motion_and_faces(raw_vis, [], vision_map, vision_ok, vision_err)
+                    raw_video_scans[aid] = (vp, dur, info, aud, vis)
+                    if vis.get("faceDetector") == "apple_vision":
+                        vision_ok_clips += 1
+                    else:
+                        vision_err_clips += 1
+                        if not first_vision_err and vis.get("faceDetectorError"):
+                            first_vision_err = str(vis["faceDetectorError"])
+                    needs_w = (not skip_whisper) and (not aud.get("isDeadSilent")) and (
+                        aud.get("hasSpeechEnergy")
+                        or vis.get("visionHasFace")
+                        or (vis.get("faceDetector") != "apple_vision" and vis["skinRatio"] > 0.085)
+                    )
+                    shared_wav = day_wav_dir / f"{aid}.wav"
+                    if needs_w:
+                        cand_p = shared_wav if shared_wav.exists() else vp
+                        whisper_candidates.append((aid, cand_p))
+                        if whisper_sess is not None:
+                            whisper_sess.submit(aid, cand_p)
+                    else:
+                        shared_wav.unlink(missing_ok=True)
+                    done += 1
+                    emit_progress(5 + int(50 * done / max(1, total)), f"Scanned [{done}/{total}] {aid}")
+
+        for fut in as_completed(s_futs):
+            aid, entry = fut.result()
+            indexed_assets[aid] = entry
             done += 1
             emit_progress(5 + int(50 * done / max(1, total)), f"Scanned [{done}/{total}] {aid}")
 
@@ -1694,7 +1785,11 @@ def cmd_scan_day(jargs: Dict[str, Any]) -> Dict[str, Any]:
     pending = out_json.with_suffix(".json.tmp")
     pending.write_text(json.dumps(doc, indent=2), encoding="utf-8")
     pending.replace(out_json)
-    emit_progress(100, f"Local M1 scan complete in {scan_sec}s ({len(video_files)} videos, {len(still_files)} stills, 0 AI tokens)")
+    try:
+        sync_day_index_to_brain(day_folder, doc, index_mtime=out_json.stat().st_mtime)
+    except Exception:
+        pass
+    emit_progress(100, f"Local M1 scan complete in {scan_sec}s ({len(video_files)} videos, {len(still_files)} stills, {vision_batches_invoked} Vision batch(es), 0 AI tokens)")
 
     return {
         "clipIndexPath": str(out_json),
@@ -1712,127 +1807,11 @@ def cmd_scan_day(jargs: Dict[str, Any]) -> Dict[str, Any]:
 
 
 def cmd_search_library(jargs: Dict[str, Any]) -> Dict[str, Any]:
-    """Cross-library search across all indexed day/training folders (videos + stills)."""
+    """Cross-library search powered by SQLite + FTS5 Media Brain (`data/library.db`) across all domains."""
     roots = [Path(str(r)) for r in (jargs.get("roots") or [])] or [r for r in DEFAULT_LIBRARY_ROOTS if r.exists()]
-    query = str(jargs.get("query") or "").strip().lower()
-    terms = [t for t in query.replace(",", " ").split() if t]
-    media_type_filter = str(jargs.get("mediaType") or "").strip().lower() or None
-    shot_scale_filter = str(jargs.get("shotScale") or "").strip().lower() or None
-    talking_filter = jargs.get("hasTalkingFace")
-    water_filter = jargs.get("hasVisibleWater")
-    min_dur = float(jargs.get("minDurationSec") or 0.0)
-    exclude_assets = {str(x) for x in (jargs.get("excludeAssetIds") or [])}
-    dedupe_by_asset = bool(jargs.get("dedupeByAsset", True))
-    limit = max(1, min(100, int(jargs.get("limit") or 20)))
-
-    index_files: List[Path] = []
-    for root in roots:
-        if not root.exists():
-            continue
-        direct = root / "cache" / "clip_index.json"
-        if direct.is_file():
-            index_files.append(direct)
-        for p in sorted(root.glob("*/cache/clip_index.json")):
-            if p not in index_files:
-                index_files.append(p)
-
-    results: List[Dict[str, Any]] = []
-    for idx_path in index_files:
-        try:
-            doc = json.loads(idx_path.read_text(encoding="utf-8"))
-        except Exception:
-            continue
-        day_folder = str(doc.get("dayFolder") or idx_path.parent.parent)
-        day_name = Path(day_folder).name
-        for aid, asset in (doc.get("assets") or {}).items():
-            if aid in exclude_assets:
-                continue
-            words = asset.get("transcriptWords") or []
-            transcript_text = " ".join(str(w.get("word") or "") for w in words).strip()
-            asset_mtype = asset.get("mediaType") or "video_clip"
-            for sh in (asset.get("cleanShots") or []):
-                sh_mtype = sh.get("mediaType") or ("still_photo" if sh.get("motionClass") == "still_photo" else asset_mtype)
-                if media_type_filter and sh_mtype != media_type_filter:
-                    continue
-                if shot_scale_filter and str(sh.get("shotScale") or "").lower() != shot_scale_filter:
-                    continue
-                if talking_filter is not None and bool(sh.get("hasTalkingFace")) != bool(talking_filter):
-                    continue
-                if water_filter is not None and bool(sh.get("hasVisibleWater")) != bool(water_filter):
-                    continue
-                span = float(sh.get("cleanOutSec") or 0.0) - float(sh.get("cleanInSec") or 0.0)
-                if sh_mtype == "video_clip" and span < min_dur:
-                    continue
-
-                haystack = " ".join([
-                    day_name,
-                    aid,
-                    str(sh.get("description") or ""),
-                    " ".join(str(k) for k in (sh.get("keywords") or [])),
-                    str(sh.get("motionClass") or ""),
-                    str(sh.get("shotScale") or ""),
-                    transcript_text,
-                ]).lower()
-
-                score = float(sh.get("cinematicScore") or 50.0) * 0.25
-                if sh.get("visualTier") == "HERO":
-                    score += 35.0
-                elif sh.get("visualTier") == "SKIP_FILLER":
-                    score -= 40.0
-                if terms:
-                    hits = sum(1 for t in terms if t in haystack)
-                    if hits == 0:
-                        continue
-                    score += hits * 25.0 + (15.0 if hits == len(terms) else 0.0)
-                if float(asset.get("sourceFps") or 30.0) >= 50.0 and sh_mtype == "video_clip":
-                    score += 4.0  # Bonus: 60fps slow-mo eligible
-
-                results.append({
-                    "score": round(score, 1),
-                    "dayName": day_name,
-                    "dayFolder": day_folder,
-                    "selectId": sh.get("selectId"),
-                    "assetId": aid,
-                    "proxyPath": asset.get("proxyPath"),
-                    "mediaType": sh_mtype,
-                    "sourceFps": asset.get("sourceFps"),
-                    "cleanInSec": sh.get("cleanInSec"),
-                    "visualPeakSec": sh.get("visualPeakSec"),
-                    "cleanOutSec": sh.get("cleanOutSec"),
-                    "durationSec": round(span, 2),
-                    "shotScale": sh.get("shotScale"),
-                    "motionClass": sh.get("motionClass"),
-                    "hasTalkingFace": bool(sh.get("hasTalkingFace")),
-                    "hasVisibleWater": bool(sh.get("hasVisibleWater")),
-                    "focalX": sh.get("focalX"),
-                    "focalY": sh.get("focalY"),
-                    "topThirdBrightness": sh.get("topThirdBrightness"),
-                    "visualTier": sh.get("visualTier"),
-                    "description": sh.get("description"),
-                    "keywords": sh.get("keywords") or [],
-                    "gridPath": sh.get("gridPath"),
-                    "transcriptSnippet": transcript_text[:160] if transcript_text else "",
-                })
-
-    results.sort(key=lambda r: (-r["score"], -r["durationSec"]))
-    if dedupe_by_asset:
-        deduped: List[Dict[str, Any]] = []
-        seen_keys: set[tuple[str, str]] = set()
-        for r in results:
-            key = (str(r["dayName"]), str(r["assetId"]))
-            if key in seen_keys:
-                continue
-            seen_keys.add(key)
-            deduped.append(r)
-        final_results = deduped
-    else:
-        final_results = results
-    return {
-        "searchedIndexes": [str(p) for p in index_files],
-        "totalMatches": len(final_results),
-        "dedupeByAsset": dedupe_by_asset,
-        "results": final_results[:limit],
-    }
+    db_path = Path(str(jargs["dbPath"])) if jargs.get("dbPath") else None
+    searched_indexes = sync_all_roots_to_brain(roots, db_path=db_path)
+    return search_media_brain(jargs, db_path=db_path, searched_indexes=searched_indexes)
 
 
 def main() -> None:

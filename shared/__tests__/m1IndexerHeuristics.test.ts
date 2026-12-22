@@ -234,4 +234,83 @@ describe("Fast M1 Indexer Heuristics, Junk Rejection & Sub-Shot Stability", () =
     expect(parsed.lateGround[2]).toBeLessThanOrEqual(22);
     expect(parsed.macroRock[0]).toBeNull();
   });
+
+  it("Milestone 4: batches Apple Vision across 16 clips, queries SQLite FTS5 Media Brain across domains, and prepares/applies gemini-4-hydrogen batch JSONL", () => {
+    const repoRoot = path.resolve(__dirname, "../..");
+    const pyBin = path.join(repoRoot, ".venv", "bin", "python");
+    const out = execFileSync(
+      pyBin,
+      [
+        "-c",
+        [
+          "import json, sys, tempfile",
+          "from pathlib import Path",
+          `sys.path.insert(0, ${JSON.stringify(path.join(repoRoot, "python"))})`,
+          `sys.path.insert(0, ${JSON.stringify(path.join(repoRoot, "scripts"))})`,
+          "import clip_scanner",
+          "from media_brain import sync_day_index_to_brain, set_asset_vetting_flags, search_media_brain",
+          "from tag_library_batch import prepare_batch_jsonl, apply_batch_results, MODEL_ID, THINKING_LEVEL",
+          "assert clip_scanner.VISION_BATCH_CLIPS == 16",
+          "with tempfile.TemporaryDirectory(prefix='vs_m4_') as td:",
+          "  root = Path(td)",
+          "  db = root / 'library.db'",
+          "  out_day = root / 'hrp-proxies' / 'oct 9'",
+          "  fit_day = root / 'training-proxies' / 'push-day'",
+          "  for d in (out_day / 'cache', fit_day / 'cache'): d.mkdir(parents=True, exist_ok=True)",
+          "  g1 = out_day / 'cache' / 'g1.jpg'; g1.write_bytes(b'\\xff\\xd8\\xff\\xd9')",
+          "  g2 = fit_day / 'cache' / 'g2.jpg'; g2.write_bytes(b'\\xff\\xd8\\xff\\xd9')",
+          "  out_doc = {'schemaVersion': 1, 'dayFolder': str(out_day), 'scannedAt': '2026-12-22T00:00:00Z', 'stageBCommitted': False, 'assets': {",
+          "    'IMG_01': {'assetId':'IMG_01','filename':'IMG_01.mp4','proxyPath':str(out_day/'IMG_01.mp4'),'durationSec':12.0,'sourceFps':30.0,'transcriptWords':[],'cleanShots':[",
+          "      {'selectId':'IMG_01_s01','cleanInSec':1.0,'visualPeakSec':3.0,'cleanOutSec':7.0,'shotScale':'wide_scale','motionClass':'locked_living_texture','visualTier':'HERO','cinematicScore':88,'hasTalkingFace':False,'hasVisibleWater':True,'description':'Limestone cirque waterfall','keywords':['waterfall','gavarnie'],'gridPath':str(g1)}",
+          "    ]}",
+          "  }}",
+          "  fit_doc = {'schemaVersion': 1, 'dayFolder': str(fit_day), 'scannedAt': '2026-12-22T00:00:00Z', 'stageBCommitted': False, 'assets': {",
+          "    'GYM_01': {'assetId':'GYM_01','filename':'GYM_01.mp4','proxyPath':str(fit_day/'GYM_01.mp4'),'durationSec':9.0,'sourceFps':60.0,'transcriptWords':[],'cleanShots':[",
+          "      {'selectId':'GYM_01_s01','cleanInSec':0.5,'visualPeakSec':2.5,'cleanOutSec':6.5,'shotScale':'medium_subject','motionClass':'static_subject','visualTier':'USABLE','cinematicScore':72,'hasTalkingFace':False,'hasVisibleWater':False,'description':'Weighted pullup set','keywords':['pullup','gym'],'gridPath':str(g2)}",
+          "    ]}",
+          "  }}",
+          "  (out_day/'cache'/'clip_index.json').write_text(json.dumps(out_doc))",
+          "  (fit_day/'cache'/'clip_index.json').write_text(json.dumps(fit_doc))",
+          "  sync_day_index_to_brain(out_day, out_doc, db_path=db)",
+          "  sync_day_index_to_brain(fit_day, fit_doc, db_path=db)",
+          "  res_fit = search_media_brain({'query': 'pullup', 'domain': 'fitness'}, db_path=db)",
+          "  res_out = search_media_brain({'query': 'waterfall', 'domain': 'outdoor'}, db_path=db)",
+          "  # Test rejectedAsset preservation across re-sync",
+          "  set_asset_vetting_flags(fit_day, 'GYM_01', rejected_asset=True, db_path=db)",
+          "  sync_day_index_to_brain(fit_day, fit_doc, db_path=db)",
+          "  res_fit_after_rej = search_media_brain({'query': 'pullup', 'domain': 'fitness'}, db_path=db)",
+          "  # Test standalone gemini-4-hydrogen batch prepare + apply (0 spend)",
+          "  req_jsonl = root / 'req.jsonl'",
+          "  prep = prepare_batch_jsonl(db, req_jsonl, domain='outdoor', limit=10)",
+          "  first_req = json.loads(req_jsonl.read_text().splitlines()[0])",
+          "  res_jsonl = root / 'res.jsonl'",
+          "  res_jsonl.write_text(json.dumps({'key': first_req['key'], 'parsed': {'shotScale': 'wide_scale', 'visualTier': 'HERO', 'hasTalkingFace': False, 'hasVisibleWater': True, 'isWalkingShot': False, 'description': 'Gavarnie cliff waterfall at dawn', 'keywords': ['gavarnie', 'cliff', 'waterfall']}}) + '\\n')",
+          "  app = apply_batch_results(res_jsonl, db)",
+          "  res_vetted = search_media_brain({'query': 'dawn', 'onlyVetted': True}, db_path=db)",
+          "  print(json.dumps({",
+          "    'model': MODEL_ID, 'thinking': THINKING_LEVEL,",
+          "    'fitHits': res_fit['totalMatches'], 'outHits': res_out['totalMatches'],",
+          "    'fitAfterRej': res_fit_after_rej['totalMatches'],",
+          "    'prepWritten': prep['requestsWritten'], 'reqModel': first_req['request']['model'],",
+          "    'reqThinking': first_req['request']['generation_config']['thinking_config']['thinking_level'],",
+          "    'appliedShots': app['updatedShots'], 'vettedHits': res_vetted['totalMatches'],",
+          "    'engine': res_vetted['engine']",
+          "  }))",
+        ].join("\n"),
+      ],
+      { encoding: "utf-8" }
+    );
+    const parsed = JSON.parse(out.trim());
+    expect(parsed.model).toBe("gemini-4-hydrogen");
+    expect(parsed.thinking).toBe("low");
+    expect(parsed.fitHits).toBe(1);
+    expect(parsed.outHits).toBe(1);
+    expect(parsed.fitAfterRej).toBe(0);
+    expect(parsed.prepWritten).toBe(1);
+    expect(parsed.reqModel).toBe("gemini-4-hydrogen");
+    expect(parsed.reqThinking).toBe("low");
+    expect(parsed.appliedShots).toBe(1);
+    expect(parsed.vettedHits).toBe(1);
+    expect(parsed.engine).toBe("sqlite_fts5");
+  });
 });

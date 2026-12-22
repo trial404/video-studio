@@ -4,6 +4,7 @@ dist/
 data/cache/
 data/models/
 data/jobs.json
+data/library.db*
 __pycache__/
 *.pyc
 *.log
