@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from "react";
-import { Repeat2, Play, Pause, Plus } from "lucide-react";
+import { Repeat2, Play, Pause, Plus, Scissors, Film } from "lucide-react";
 import type { MediaAsset, StudioOp } from "@shared/schema";
 import { findItemById, useStudioStore } from "../../state/useStudioStore";
 import { assetStem, deriveBinDir, useClipIndexStore } from "../../state/useClipIndexStore";
@@ -7,7 +7,7 @@ import { assetStem, deriveBinDir, useClipIndexStore } from "../../state/useClipI
 function fmt(sec: number): string {
   const m = Math.floor(sec / 60);
   const s = sec - m * 60;
-  return `${m}:${s.toFixed(1).padStart(4, "0")}`;
+  return `${m}:${s.toFixed(2).padStart(5, "0")}`;
 }
 
 export const SourceClipXRayStage: React.FC = () => {
@@ -21,9 +21,15 @@ export const SourceClipXRayStage: React.FC = () => {
   const clipIndex = useClipIndexStore((s) => s.clipIndex);
 
   const videoRef = useRef<HTMLVideoElement | null>(null);
+  const fullTrackRef = useRef<HTMLDivElement | null>(null);
+  const cutTrackRef = useRef<HTMLDivElement | null>(null);
+  const dragStateRef = useRef<{ active: boolean; grabOffsetSec: number }>({ active: false, grabOffsetSec: 0 });
+
+  const [sliceInSec, setSliceInSec] = useState(0);
   const [curSec, setCurSec] = useState(0);
   const [liveDur, setLiveDur] = useState(0);
   const [playing, setPlaying] = useState(false);
+  const [previewMode, setPreviewMode] = useState<"full" | "cut">("full");
 
   const fps = project?.meta.fps || 30;
   const projectAsset = xrayAssetId && project ? project.assets[xrayAssetId] : undefined;
@@ -55,26 +61,101 @@ export const SourceClipXRayStage: React.FC = () => {
       : null;
   const slotDurSec = selectedV1 ? selectedV1.durationInFrames / fps : 1.5;
 
+  const maxInSec = Math.max(0, duration - slotDurSec);
+  const clampedSliceIn = Math.max(0, Math.min(sliceInSec, maxInSec));
+  const sliceOutSec = Math.min(duration, clampedSliceIn + slotDurSec);
+
   useEffect(() => {
-    setCurSec(xrayExternal?.suggestedInSec ?? 0);
+    const start = xrayExternal?.suggestedInSec ?? 0;
+    setSliceInSec(start);
+    setCurSec(start);
     setLiveDur(0);
     setPlaying(false);
+    setPreviewMode("full");
   }, [xrayAssetId, xrayExternal?.proxyPath]);
 
-  const seek = (sec: number) => {
+  const seekVideo = (sec: number) => {
     const clamped = Math.max(0, Math.min(duration, sec));
     if (videoRef.current) videoRef.current.currentTime = clamped;
     setCurSec(clamped);
+  };
+
+  const setWindowIn = (nextIn: number) => {
+    const clamped = Math.max(0, Math.min(maxInSec, nextIn));
+    setSliceInSec(clamped);
+    seekVideo(clamped);
+  };
+
+  const enterCutLoopPreview = (autoPlay = true) => {
+    setPreviewMode("cut");
+    seekVideo(clampedSliceIn);
+    if (autoPlay && videoRef.current) {
+      void videoRef.current.play().catch(() => {});
+    }
   };
 
   const togglePlay = () => {
     const v = videoRef.current;
     if (!v) return;
     if (v.paused) {
+      if (previewMode === "cut" && (v.currentTime < clampedSliceIn || v.currentTime >= sliceOutSec - 0.04)) {
+        v.currentTime = clampedSliceIn;
+      }
       void v.play().catch(() => {});
     } else {
       v.pause();
     }
+  };
+
+  const handleVideoClick = () => {
+    if (asset?.kind === "photo") return;
+    if (previewMode === "full") {
+      enterCutLoopPreview(true);
+    } else {
+      togglePlay();
+    }
+  };
+
+  const secFromClientX = (el: HTMLDivElement | null, clientX: number, rangeStart: number, rangeDur: number) => {
+    if (!el || rangeDur <= 0) return rangeStart;
+    const rect = el.getBoundingClientRect();
+    const frac = Math.max(0, Math.min(1, (clientX - rect.left) / Math.max(1, rect.width)));
+    return rangeStart + frac * rangeDur;
+  };
+
+  const handleFullTrackPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (asset?.kind === "photo") return;
+    e.currentTarget.setPointerCapture(e.pointerId);
+    const hitSec = secFromClientX(fullTrackRef.current, e.clientX, 0, duration);
+    const insideSlice = hitSec >= clampedSliceIn && hitSec <= sliceOutSec;
+    const grabOffsetSec = insideSlice ? hitSec - clampedSliceIn : Math.min(slotDurSec * 0.5, hitSec);
+    dragStateRef.current = { active: true, grabOffsetSec };
+    setPreviewMode("full");
+    setWindowIn(insideSlice ? clampedSliceIn : hitSec - slotDurSec * 0.5);
+  };
+
+  const handleFullTrackPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!dragStateRef.current.active) return;
+    const hitSec = secFromClientX(fullTrackRef.current, e.clientX, 0, duration);
+    setWindowIn(hitSec - dragStateRef.current.grabOffsetSec);
+  };
+
+  const handleFullTrackPointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!dragStateRef.current.active) return;
+    dragStateRef.current.active = false;
+    try {
+      e.currentTarget.releasePointerCapture(e.pointerId);
+    } catch {
+      // ignore
+    }
+  };
+
+  const handleCutTrackPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (asset?.kind === "photo") return;
+    const cutLen = Math.max(0.05, sliceOutSec - clampedSliceIn);
+    const targetSec = secFromClientX(cutTrackRef.current, e.clientX, clampedSliceIn, cutLen);
+    setPreviewMode("cut");
+    seekVideo(targetSec);
   };
 
   const ensureAssetOp = (): { docAssetId: string; op?: StudioOp } => {
@@ -115,7 +196,7 @@ export const SourceClipXRayStage: React.FC = () => {
     if (!project || !selectedV1 || !asset) return;
     const { docAssetId, op: upsertOp } = ensureAssetOp();
     const isStill = asset.kind === "photo";
-    const clampedIn = isStill ? 0 : Math.max(0, Math.min(curSec, Math.max(0, duration - slotDurSec)));
+    const clampedIn = isStill ? 0 : clampedSliceIn;
 
     const ops: StudioOp[] = [];
     if (upsertOp) ops.push(upsertOp);
@@ -143,7 +224,7 @@ export const SourceClipXRayStage: React.FC = () => {
     const v1 = project.tracks.find((t) => t.id === "V1_MAIN");
     const endFrame = (v1?.items ?? []).reduce((m, it) => Math.max(m, it.startFrame + it.durationInFrames), 0);
     const durFrames = Math.max(Math.round(1.5 * fps), Math.round(Math.min(3.0, duration) * fps));
-    const clampedIn = isStill ? 0 : Math.max(0, Math.min(curSec, Math.max(0, duration - durFrames / fps)));
+    const clampedIn = isStill ? 0 : Math.max(0, Math.min(clampedSliceIn, Math.max(0, duration - durFrames / fps)));
     const uid = `clip_${Date.now().toString(36)}`;
     const ops: StudioOp[] = [];
     if (upsertOp) ops.push(upsertOp);
@@ -189,8 +270,13 @@ export const SourceClipXRayStage: React.FC = () => {
     );
   }
 
-  const maxInSec = Math.max(0, duration - slotDurSec);
-  const clampedCur = Math.min(curSec, maxInSec);
+  const sliceLeftPct = (clampedSliceIn / Math.max(0.01, duration)) * 100;
+  const sliceWidthPct = Math.min(100 - sliceLeftPct, Math.max(2.5, ((sliceOutSec - clampedSliceIn) / Math.max(0.01, duration)) * 100));
+  const playheadPct = Math.max(0, Math.min(100, (curSec / Math.max(0.01, duration)) * 100));
+  const cutProgressPct = Math.max(
+    0,
+    Math.min(100, ((curSec - clampedSliceIn) / Math.max(0.05, sliceOutSec - clampedSliceIn)) * 100)
+  );
 
   return (
     <div className="flex-1 min-h-0 flex flex-col overflow-hidden bg-[#090A0D]">
@@ -202,15 +288,41 @@ export const SourceClipXRayStage: React.FC = () => {
             {fmt(curSec)} / {fmt(duration)}
           </span>
         </div>
-        {selectedV1 && (
-          <span className="text-[10px] font-mono text-studio-marigold">
-            Target Slot: {selectedV1.label || selectedV1.id} ({slotDurSec.toFixed(2)}s locked)
-          </span>
-        )}
+        <div className="flex items-center gap-2">
+          {asset.kind !== "photo" && (
+            <div className="flex items-center rounded border border-studio-border bg-studio-bg p-0.5 text-[10px]">
+              <button
+                type="button"
+                onClick={() => setPreviewMode("full")}
+                className={`px-2 py-0.5 rounded flex items-center gap-1 font-medium ${
+                  previewMode === "full" ? "bg-[#242A36] text-white" : "text-slate-400 hover:text-slate-200"
+                }`}
+              >
+                <Film className="w-3 h-3" />
+                Full Clip ({duration.toFixed(1)}s)
+              </button>
+              <button
+                type="button"
+                onClick={() => enterCutLoopPreview(true)}
+                className={`px-2 py-0.5 rounded flex items-center gap-1 font-semibold ${
+                  previewMode === "cut" ? "bg-studio-marigold text-black" : "text-amber-300 hover:text-amber-200"
+                }`}
+              >
+                <Scissors className="w-3 h-3" />
+                Cut Preview ({slotDurSec.toFixed(2)}s Loop)
+              </button>
+            </div>
+          )}
+          {selectedV1 && (
+            <span className="text-[10px] font-mono text-studio-marigold hidden md:inline">
+              Slot: {selectedV1.label || selectedV1.id} ({slotDurSec.toFixed(2)}s)
+            </span>
+          )}
+        </div>
       </div>
 
-      {/* Full-Height Video / Photo Stage (zero anatomy clutter!) */}
-      <div className="flex-1 min-h-0 flex items-center justify-center bg-black p-2 overflow-hidden">
+      {/* Full-Height Video / Photo Stage (click video to preview exact cut slice loop) */}
+      <div className="relative flex-1 min-h-0 flex items-center justify-center bg-black p-2 overflow-hidden">
         {asset.kind === "photo" ? (
           <img
             src={`/media?path=${encodeURIComponent(asset.proxyPath)}`}
@@ -218,76 +330,201 @@ export const SourceClipXRayStage: React.FC = () => {
             className="h-full max-h-full max-w-full object-contain rounded"
           />
         ) : (
-          <video
-            ref={videoRef}
-            key={asset.proxyPath}
-            src={`/media?path=${encodeURIComponent(asset.proxyPath)}`}
-            controls
-            playsInline
-            onPlay={() => setPlaying(true)}
-            onPause={() => setPlaying(false)}
-            onLoadedMetadata={(e) => {
-              if (Number.isFinite(e.currentTarget.duration) && e.currentTarget.duration > 0.1) {
-                setLiveDur(e.currentTarget.duration);
+          <>
+            <video
+              ref={videoRef}
+              key={asset.proxyPath}
+              src={`/media?path=${encodeURIComponent(asset.proxyPath)}`}
+              playsInline
+              onClick={handleVideoClick}
+              onPlay={() => setPlaying(true)}
+              onPause={() => setPlaying(false)}
+              onLoadedMetadata={(e) => {
+                if (Number.isFinite(e.currentTarget.duration) && e.currentTarget.duration > 0.1) {
+                  setLiveDur(e.currentTarget.duration);
+                }
+                e.currentTarget.currentTime = clampedSliceIn;
+              }}
+              onTimeUpdate={(e) => {
+                const v = e.currentTarget;
+                if (previewMode === "cut" && !v.paused && v.currentTime >= sliceOutSec - 0.03) {
+                  v.currentTime = clampedSliceIn;
+                  setCurSec(clampedSliceIn);
+                  return;
+                }
+                setCurSec(v.currentTime);
+              }}
+              className="h-full max-h-full max-w-full object-contain rounded cursor-pointer select-none"
+              title={
+                previewMode === "cut"
+                  ? "Click to pause/play cut preview"
+                  : `Click video to preview the exact ${slotDurSec.toFixed(2)}s cut slice in a loop`
               }
-              e.currentTarget.currentTime = curSec;
-            }}
-            onTimeUpdate={(e) => setCurSec(e.currentTarget.currentTime)}
-            className="h-full max-h-full max-w-full object-contain rounded"
-          />
+            />
+            <div className="pointer-events-none absolute top-3 left-1/2 -translate-x-1/2 px-2.5 py-1 rounded-full bg-black/75 border border-studio-border/80 text-[10px] font-mono text-slate-200 flex items-center gap-1.5">
+              {previewMode === "cut" ? (
+                <>
+                  <span className="w-2 h-2 rounded-full bg-amber-400 animate-pulse" />
+                  CUT LOOP · {clampedSliceIn.toFixed(2)}s → {sliceOutSec.toFixed(2)}s ({slotDurSec.toFixed(2)}s)
+                </>
+              ) : (
+                <>Click video to loop the {slotDurSec.toFixed(2)}s orange cut slice</>
+              )}
+            </div>
+          </>
         )}
       </div>
 
-      {/* Bottom Slip & Swap Action Bar */}
-      <div className="shrink-0 px-3 py-2 border-t border-studio-border bg-[#141821] flex flex-wrap items-center gap-3 text-xs">
+      {/* Dual-Track Slip & Swap Control Deck */}
+      <div className="shrink-0 px-3 py-2.5 border-t border-studio-border bg-[#141821] space-y-2 text-xs">
         {asset.kind !== "photo" && (
-          <button
-            type="button"
-            onClick={togglePlay}
-            className="p-1.5 rounded bg-studio-bg border border-studio-border text-slate-200 hover:border-studio-marigold"
-            title={playing ? "Pause" : "Play"}
-          >
-            {playing ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5" />}
-          </button>
+          <div className="space-y-1.5">
+            {/* Row 1: Cut-Slice Zoomed Timeline (exact window to be swapped) */}
+            <div className="flex items-center gap-2.5">
+              <button
+                type="button"
+                onClick={() => (previewMode === "cut" ? togglePlay() : enterCutLoopPreview(true))}
+                className={`px-2 py-1 rounded border text-[10px] font-semibold flex items-center gap-1 shrink-0 ${
+                  previewMode === "cut"
+                    ? "bg-studio-marigold text-black border-studio-marigold"
+                    : "bg-studio-bg border-studio-border text-amber-300 hover:border-studio-marigold"
+                }`}
+                title="Loop only the selected cut slice"
+              >
+                {previewMode === "cut" && playing ? <Pause className="w-3 h-3" /> : <Play className="w-3 h-3" />}
+                Cut ({slotDurSec.toFixed(2)}s)
+              </button>
+              <div
+                ref={cutTrackRef}
+                onPointerDown={handleCutTrackPointerDown}
+                className="relative flex-1 h-4 rounded bg-[#0B0D12] border border-amber-500/40 overflow-hidden cursor-pointer select-none"
+                title="Scrub inside just the selected cut window"
+              >
+                <div
+                  className="absolute inset-y-0 left-0 bg-amber-400/35"
+                  style={{ width: `${cutProgressPct}%` }}
+                />
+                <div
+                  className="absolute inset-y-0 w-0.5 bg-white shadow"
+                  style={{ left: `${cutProgressPct}%` }}
+                />
+                <div className="relative z-10 h-full px-2 flex items-center justify-between text-[9px] font-mono text-amber-200/90 pointer-events-none">
+                  <span>In {clampedSliceIn.toFixed(2)}s</span>
+                  <span>Selected Cut Window</span>
+                  <span>Out {sliceOutSec.toFixed(2)}s</span>
+                </div>
+              </div>
+            </div>
+
+            {/* Row 2: Full-Clip Timeline with Draggable Orange Slice Window */}
+            <div className="flex items-center gap-2.5">
+              <button
+                type="button"
+                onClick={() => {
+                  setPreviewMode("full");
+                  togglePlay();
+                }}
+                className={`px-2 py-1 rounded border text-[10px] font-semibold flex items-center gap-1 shrink-0 ${
+                  previewMode === "full" && playing
+                    ? "bg-slate-200 text-black border-slate-200"
+                    : "bg-studio-bg border-studio-border text-slate-200 hover:border-studio-marigold"
+                }`}
+                title="Play full clip"
+              >
+                {previewMode === "full" && playing ? <Pause className="w-3 h-3" /> : <Play className="w-3 h-3" />}
+                Full ({duration.toFixed(1)}s)
+              </button>
+
+              <div
+                ref={fullTrackRef}
+                onPointerDown={handleFullTrackPointerDown}
+                onPointerMove={handleFullTrackPointerMove}
+                onPointerUp={handleFullTrackPointerUp}
+                onPointerCancel={handleFullTrackPointerUp}
+                className="relative flex-1 h-8 rounded-md bg-[#0B0D12] border border-studio-border overflow-hidden cursor-ew-resize select-none"
+                title="Drag the orange slice box across the full clip to choose which exact section swaps into the slot"
+              >
+                {/* Subtle quarter ticks */}
+                {[25, 50, 75].map((pct) => (
+                  <div
+                    key={pct}
+                    className="absolute inset-y-0 w-px bg-slate-800 pointer-events-none"
+                    style={{ left: `${pct}%` }}
+                  />
+                ))}
+
+                {/* Highlighted Orange Cut Slice Window */}
+                <div
+                  className="absolute inset-y-0.5 rounded bg-amber-400/30 border-2 border-amber-400 shadow-[0_0_12px_rgba(251,191,36,0.3)] flex items-center justify-center pointer-events-none"
+                  style={{ left: `${sliceLeftPct}%`, width: `${sliceWidthPct}%` }}
+                >
+                  <span className="px-1 rounded bg-amber-400 text-black text-[9px] font-bold font-mono leading-tight truncate">
+                    {slotDurSec.toFixed(2)}s
+                  </span>
+                </div>
+
+                {/* Live Playhead Needle */}
+                <div
+                  className="absolute inset-y-0 w-0.5 bg-white shadow-[0_0_6px_rgba(255,255,255,0.9)] pointer-events-none"
+                  style={{ left: `${playheadPct}%` }}
+                />
+
+                <div className="absolute bottom-0.5 left-1.5 text-[9px] font-mono text-slate-500 pointer-events-none">
+                  0:00
+                </div>
+                <div className="absolute bottom-0.5 right-1.5 text-[9px] font-mono text-slate-500 pointer-events-none">
+                  {fmt(duration)}
+                </div>
+              </div>
+
+              {selectedV1 ? (
+                <button
+                  type="button"
+                  onClick={() => void swapCurrentIntoSelectedSlot()}
+                  className="px-3 py-1.5 rounded-lg bg-studio-marigold hover:bg-amber-400 text-black font-bold text-[11px] flex items-center gap-1.5 shrink-0"
+                >
+                  <Repeat2 className="w-3.5 h-3.5" />
+                  Swap Into Selected Slot (Keep {slotDurSec.toFixed(2)}s)
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => void appendToV1Main()}
+                  className="px-3 py-1.5 rounded-lg bg-studio-marigold hover:bg-amber-400 text-black font-bold text-[11px] flex items-center gap-1.5 shrink-0"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  Add to V1 Main
+                </button>
+              )}
+            </div>
+          </div>
         )}
 
-        <div className="flex items-center gap-2.5 flex-1 min-w-[200px]">
-          <span className="text-[11px] text-slate-200 shrink-0 font-mono">
-            {asset.kind === "photo"
-              ? `Still · ${slotDurSec.toFixed(2)}s`
-              : `In ${clampedCur.toFixed(2)}s → ${(clampedCur + slotDurSec).toFixed(2)}s`}
-          </span>
-          {asset.kind !== "photo" && (
-            <input
-              type="range"
-              min={0}
-              max={Number(maxInSec.toFixed(2))}
-              step={0.05}
-              value={clampedCur}
-              onChange={(e) => seek(Number(e.target.value))}
-              className="flex-1 accent-amber-400 cursor-pointer"
-            />
-          )}
-        </div>
-
-        {selectedV1 ? (
-          <button
-            type="button"
-            onClick={() => void swapCurrentIntoSelectedSlot()}
-            className="px-3 py-1.5 rounded-lg bg-studio-marigold hover:bg-amber-400 text-black font-bold text-[11px] flex items-center gap-1.5 shrink-0"
-          >
-            <Repeat2 className="w-3.5 h-3.5" />
-            Swap Into Selected Slot (Keep {slotDurSec.toFixed(2)}s)
-          </button>
-        ) : (
-          <button
-            type="button"
-            onClick={() => void appendToV1Main()}
-            className="px-3 py-1.5 rounded-lg bg-studio-marigold hover:bg-amber-400 text-black font-bold text-[11px] flex items-center gap-1.5 shrink-0"
-          >
-            <Plus className="w-3.5 h-3.5" />
-            Add to V1 Main
-          </button>
+        {asset.kind === "photo" && (
+          <div className="flex items-center justify-between gap-3">
+            <span className="text-[11px] text-slate-300 font-mono">
+              Still Photo · {slotDurSec.toFixed(2)}s beat
+            </span>
+            {selectedV1 ? (
+              <button
+                type="button"
+                onClick={() => void swapCurrentIntoSelectedSlot()}
+                className="px-3 py-1.5 rounded-lg bg-studio-marigold hover:bg-amber-400 text-black font-bold text-[11px] flex items-center gap-1.5 shrink-0"
+              >
+                <Repeat2 className="w-3.5 h-3.5" />
+                Swap Into Selected Slot (Keep {slotDurSec.toFixed(2)}s)
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() => void appendToV1Main()}
+                className="px-3 py-1.5 rounded-lg bg-studio-marigold hover:bg-amber-400 text-black font-bold text-[11px] flex items-center gap-1.5 shrink-0"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                Add to V1 Main
+              </button>
+            )}
+          </div>
         )}
       </div>
     </div>

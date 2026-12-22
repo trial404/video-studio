@@ -27,6 +27,7 @@ import { WORKSPACE_TABS } from "./workspaces/registry";
 import { ProjectSidebar, ProjectSidebarToggle } from "./components/ProjectSidebar";
 import { RendersLibraryModal } from "./components/RendersLibraryModal";
 import { ActivityDrawer } from "./components/ActivityDrawer";
+import { ProjectHandoffPill } from "./components/ProjectHandoffPill";
 
 export function App() {
   const activeTab = useStudioStore((s) => s.activeTab);
@@ -497,25 +498,14 @@ export function App() {
             );
           })}
           <div className="ml-auto flex items-center gap-2">
-          <button
-            onClick={() => {
+          <ProjectHandoffPill
+            issueCount={issueCount}
+            onOpenQuality={() => {
               setActiveTab("editor");
               setShowReviewDrawer(false);
               setRightPanelTab("quality");
             }}
-            disabled={!project}
-            title="Open the quality checklist"
-            className={`px-2 py-1 rounded border text-[11px] flex items-center gap-1 whitespace-nowrap disabled:opacity-40 ${
-              issueCount > 0
-                ? "border-red-500/50 text-red-300 bg-red-500/10"
-                : "border-emerald-500/40 text-emerald-300 bg-emerald-500/10"
-            }`}
-          >
-            <ShieldCheck className="w-3.5 h-3.5" />
-            <span className="inline">
-              Linter Health: {issueCount} {issueCount === 1 ? "Issue" : "Issues"}
-            </span>
-          </button>
+          />
 
           <div className="flex items-center gap-1 pl-1 border-l border-studio-border">
             <button

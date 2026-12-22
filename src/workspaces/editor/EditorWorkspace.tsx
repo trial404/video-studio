@@ -1,6 +1,6 @@
 import React, { useEffect } from "react";
-import { MonitorPlay, FolderOpen, Palette } from "lucide-react";
-import { useStudioStore } from "../../state/useStudioStore";
+import { MonitorPlay, FolderOpen, Palette, ChevronUp } from "lucide-react";
+import { findItemById, useStudioStore } from "../../state/useStudioStore";
 import { useClipIndexStore } from "../../state/useClipIndexStore";
 import { MediaBinPanel } from "./MediaBinPanel";
 import { PreviewStage } from "./PreviewStage";
@@ -60,6 +60,9 @@ const CenterStage: React.FC = () => {
 export const EditorWorkspace: React.FC = () => {
   const showReviewDrawer = useStudioStore((s) => s.showReviewDrawer);
   const project = useStudioStore((s) => s.project);
+  const selectedItemId = useStudioStore((s) => s.selectedItemId);
+  const centerStageMode = useClipIndexStore((s) => s.centerStageMode);
+  const setCenterStageMode = useClipIndexStore((s) => s.setCenterStageMode);
   const loadForProject = useClipIndexStore((s) => s.loadForProject);
 
   const assetKey = project ? `${project.projectId}:${Object.keys(project.assets).length}` : "";
@@ -68,20 +71,48 @@ export const EditorWorkspace: React.FC = () => {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [assetKey, loadForProject]);
 
+  const fps = project?.meta.fps || 30;
+  const selectedV1 = (() => {
+    const it = selectedItemId ? findItemById(project, selectedItemId) : null;
+    return it && it.trackId === "V1_MAIN" ? it : null;
+  })();
+  const isMediaBinPreview = centerStageMode === "xray";
+
   return (
     <div className="flex-1 min-h-0 flex overflow-hidden bg-studio-bg">
       {/* FULL-HEIGHT LEFT MEDIA BIN (Top-to-Bottom, Square Thumbnail Grid) */}
       <MediaBinPanel />
 
-      {/* RIGHT 75%: TOP = FULL-WIDTH VIEWER | MIDDLE = FULL TIMELINE | BOTTOM = COLLAPSIBLE AUDIO/SCRIPT/MARKUP */}
+      {/* RIGHT 75%: Full-Height Media Bin Preview (Tracks Auto-Collapsed) OR Split Program + Timeline Tracks */}
       <div className="flex-1 min-w-0 min-h-0 flex flex-col overflow-hidden">
         <div className="flex-1 min-h-0 flex overflow-hidden">
           <CenterStage />
           {showReviewDrawer && <EditorialReviewDrawer />}
         </div>
-        <TimelinePanel />
-        <AudioTrimDrawer />
-        <RightPanelTabs layout="bottom" />
+        {isMediaBinPreview ? (
+          <div className="h-8 shrink-0 px-3 border-t border-studio-border bg-studio-panel flex items-center justify-between text-[11px]">
+            <span className="text-slate-400 font-mono truncate">
+              Timeline Tracks collapsed for full-height clip preview
+              {selectedV1
+                ? ` · Target: ${selectedV1.label || selectedV1.id} (${(selectedV1.durationInFrames / fps).toFixed(2)}s locked)`
+                : ""}
+            </span>
+            <button
+              type="button"
+              onClick={() => setCenterStageMode("program")}
+              className="px-2 py-0.5 rounded bg-[#1E222B] hover:bg-[#282E3A] border border-studio-border text-slate-200 text-[10px] font-semibold flex items-center gap-1 shrink-0"
+            >
+              <ChevronUp className="w-3 h-3" />
+              Show Timeline Tracks (Program)
+            </button>
+          </div>
+        ) : (
+          <>
+            <TimelinePanel />
+            <AudioTrimDrawer />
+            <RightPanelTabs layout="bottom" />
+          </>
+        )}
       </div>
     </div>
   );
