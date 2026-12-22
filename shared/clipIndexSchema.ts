@@ -148,6 +148,13 @@ export const YapCandidateSchema = z.object({
   corePoint: z.string(),
   internalTrimRangesSec: z.array(z.tuple([z.number().nonnegative(), z.number().nonnegative()])).default([]),
   windContaminated: z.boolean(),
+  yapArchetype: z
+    .enum(["strong_take", "strong_take_education", "small_epiphany", "humor_scenario", "story_time"])
+    .optional(),
+  yapStyle: z.enum(["walking_candid", "visual_overlay"]).optional(),
+  keptSpans: z.array(z.tuple([z.number().nonnegative(), z.number().positive()])).optional(),
+  brollAssetIds: z.array(z.string().min(1)).optional(),
+  bridgeTitles: z.array(z.object({ atSpanIndex: z.number().int().nonnegative(), text: z.string().min(1).max(72) })).optional(),
 });
 export type YapCandidate = z.infer<typeof YapCandidateSchema>;
 

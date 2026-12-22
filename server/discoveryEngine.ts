@@ -87,6 +87,11 @@ export interface DiscoveredYap {
   inSec: number; outSec: number; rawDurationSec: number; tightenedDurationSec: number;
   cutDeadAirSec: number; hookLine: string; corePoint: string; windContaminated: boolean;
   liveAudioWatchability?: number; aiRank?: number; aiReason?: string;
+  yapArchetype?: "strong_take" | "strong_take_education" | "small_epiphany" | "humor_scenario" | "story_time";
+  yapStyle?: "walking_candid" | "visual_overlay";
+  keptSpans?: Array<[number, number]>;
+  brollAssetIds?: string[];
+  bridgeTitles?: Array<{ atSpanIndex: number; text: string }>;
   internalTrimRangesSec: Array<[number, number]>; previewWords: Array<{ word: string; removed: boolean }>;
   linkedProjectId?: string;
   linkedRevision?: number;
@@ -393,6 +398,30 @@ function computeDeadAirTrims(
   return { trims, cutSec };
 }
 
+function mergeTrimRanges(
+  inSec: number,
+  outSec: number,
+  ...lists: Array<Array<[number, number]> | undefined>
+): { trims: Array<[number, number]>; cutSec: number } {
+  const flat: Array<[number, number]> = [];
+  for (const list of lists) {
+    for (const [a, b] of list ?? []) {
+      const t0 = Math.max(inSec, Number(a));
+      const t1 = Math.min(outSec, Number(b));
+      if (t1 > t0 + 0.1) flat.push([Number(t0.toFixed(2)), Number(t1.toFixed(2))]);
+    }
+  }
+  flat.sort((x, y) => x[0] - y[0]);
+  const merged: Array<[number, number]> = [];
+  for (const [t0, t1] of flat) {
+    const prev = merged[merged.length - 1];
+    if (prev && t0 <= prev[1] + 0.05) prev[1] = Math.max(prev[1], t1);
+    else merged.push([t0, t1]);
+  }
+  const cutSec = Number(merged.reduce((s, [a, b]) => s + Math.max(0, b - a), 0).toFixed(1));
+  return { trims: merged, cutSec };
+}
+
 export function mineYaps(idx: DayClipIndex): DiscoveredYap[] {
   const out: DiscoveredYap[] = [];
   for (const asset of Object.values(idx.assets)) {
@@ -643,7 +672,12 @@ export function discoverDay(dir: string, opts?: { skipProjectOverlay?: boolean }
         minedYaps.find((y) => normalizeYapIdAlias(y.yapId) === normId);
       if (!candidate) continue;
       const duration = Number((outSec - inSec).toFixed(2));
-      const { trims, cutSec } = computeDeadAirTrims(a.transcriptWords ?? [], inSec, outSec);
+      const deadAir = computeDeadAirTrims(a.transcriptWords ?? [], inSec, outSec);
+      const { trims, cutSec } = mergeTrimRanges(inSec, outSec, deadAir.trims, r.dropSpans);
+      const validKept = r.keptSpans?.filter(([k0, k1]) => k1 > k0 + 0.3 && k1 <= a.durationSec);
+      const keptDur = validKept?.length
+        ? Number(validKept.reduce((s, [k0, k1]) => s + (k1 - k0), 0).toFixed(1))
+        : Number(Math.max(5.5, duration - cutSec).toFixed(1));
       minedYaps = minedYaps.filter((y) => normalizeYapIdAlias(y.yapId) !== normId);
       minedYaps.push({
         yapId: normId,
@@ -655,8 +689,13 @@ export function discoverDay(dir: string, opts?: { skipProjectOverlay?: boolean }
         hookLine: r.hookLine || candidate.hookLine,
         corePoint: r.corePoint || candidate.corePoint,
         windContaminated: candidate.windContaminated,
+        yapArchetype: r.yapArchetype,
+        yapStyle: r.yapStyle,
+        ...(validKept?.length ? { keptSpans: validKept } : {}),
+        ...(r.brollAssetIds?.length ? { brollAssetIds: r.brollAssetIds } : {}),
+        ...(r.bridgeTitles?.length ? { bridgeTitles: r.bridgeTitles } : {}),
         rawDurationSec: duration,
-        tightenedDurationSec: Number(Math.max(5.5, duration - cutSec).toFixed(1)),
+        tightenedDurationSec: keptDur,
         cutDeadAirSec: cutSec,
         internalTrimRangesSec: trims,
         previewWords: (a.transcriptWords ?? [])
@@ -677,6 +716,11 @@ export function discoverDay(dir: string, opts?: { skipProjectOverlay?: boolean }
         liveAudioWatchability: r.liveAudioWatchability,
         aiRank: r.rank,
         aiReason: r.reason,
+        ...(r.yapArchetype ? { yapArchetype: r.yapArchetype } : {}),
+        ...(r.yapStyle ? { yapStyle: r.yapStyle } : {}),
+        ...(r.keptSpans?.length ? { keptSpans: r.keptSpans } : {}),
+        ...(r.brollAssetIds?.length ? { brollAssetIds: r.brollAssetIds } : {}),
+        ...(r.bridgeTitles?.length ? { bridgeTitles: r.bridgeTitles } : {}),
       };
     }).sort((a, b) => (a.aiRank ?? 999) - (b.aiRank ?? 999));
   }

@@ -350,6 +350,11 @@ export async function upsertYapProposalProject(params: {
         yapId: normWantId, assetId: fromBoard.assetId, inSec: fromBoard.inSec, outSec: fromBoard.outSec,
         hookLine: fromBoard.hookLine, corePoint: fromBoard.corePoint,
         internalTrimRangesSec: fromBoard.internalTrimRangesSec, windContaminated: fromBoard.windContaminated,
+        ...(fromBoard.yapArchetype ? { yapArchetype: fromBoard.yapArchetype } : {}),
+        ...(fromBoard.yapStyle ? { yapStyle: fromBoard.yapStyle } : {}),
+        ...(fromBoard.keptSpans?.length ? { keptSpans: fromBoard.keptSpans } : {}),
+        ...(fromBoard.brollAssetIds?.length ? { brollAssetIds: fromBoard.brollAssetIds } : {}),
+        ...(fromBoard.bridgeTitles?.length ? { bridgeTitles: fromBoard.bridgeTitles } : {}),
       }
     : null;
   if (!resolvedYap) {

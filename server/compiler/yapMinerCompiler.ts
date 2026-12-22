@@ -12,13 +12,32 @@ export interface YapReelCompileResult {
   lint: LintReport;
 }
 
-function collectScenicCutaways(index: DayClipIndex, excludeAssetId: string): Array<{ asset: IndexedAsset; shot: CleanShot }> {
+function collectScenicCutaways(
+  index: DayClipIndex,
+  excludeAssetId: string,
+  preferredAssetIds?: string[]
+): Array<{ asset: IndexedAsset; shot: CleanShot; isPreferred: boolean }> {
+  const seenSelects = new Set<string>();
+  const preferred: Array<{ asset: IndexedAsset; shot: CleanShot; isPreferred: boolean }> = [];
+  for (const id of preferredAssetIds ?? []) {
+    if (id === excludeAssetId) continue;
+    const a = index.assets[id];
+    if (!a || !a.proxyPath || !fs.existsSync(a.proxyPath)) continue;
+    if (a.mediaType === "still_photo" || /\.(jpg|jpeg|png|webp|heic)$/i.test(a.proxyPath)) continue;
+    const best = a.cleanShots.find((sh) => Math.min(sh.cleanOutSec, a.durationSec) - sh.cleanInSec >= 1.5);
+    if (best && !seenSelects.has(best.selectId)) {
+      seenSelects.add(best.selectId);
+      preferred.push({ asset: a, shot: best, isPreferred: true });
+    }
+  }
+
   const pool: Array<{ asset: IndexedAsset; shot: CleanShot; score: number }> = [];
   for (const a of Object.values(index.assets)) {
     if (a.assetId === excludeAssetId) continue;
     if (!a.proxyPath || !fs.existsSync(a.proxyPath)) continue;
     if (a.mediaType === "still_photo" || /\.(jpg|jpeg|png|webp|heic)$/i.test(a.proxyPath)) continue;
     for (const sh of a.cleanShots) {
+      if (seenSelects.has(sh.selectId)) continue;
       if (sh.hasTalkingFace || sh.visualTier === "SKIP_FILLER" || sh.atomRole === "selfie_speech_bite") continue;
       if (sh.confidenceFlag === "CONFIRMED_TALKING_CLIP" || sh.confidenceFlag === "AMBIGUOUS_SELFIE_CHECK") continue;
       const span = Math.min(sh.cleanOutSec, a.durationSec) - sh.cleanInSec;
@@ -27,7 +46,23 @@ function collectScenicCutaways(index: DayClipIndex, excludeAssetId: string): Arr
     }
   }
   pool.sort((x, y) => y.score - x.score);
-  return pool.map(({ asset, shot }) => ({ asset, shot }));
+  return [...preferred, ...pool.map(({ asset, shot }) => ({ asset, shot, isPreferred: false }))];
+}
+
+function subtractTrimsFromWindow(
+  winStart: number,
+  winEnd: number,
+  trims: Array<[number, number]>
+): Array<[number, number]> {
+  const out: Array<[number, number]> = [];
+  let cur = winStart;
+  for (const [t0, t1] of trims) {
+    if (t1 <= cur || t0 >= winEnd) continue;
+    if (t0 > cur) out.push([cur, Math.min(t0, winEnd)]);
+    cur = Math.max(cur, Math.min(t1, winEnd));
+  }
+  if (winEnd > cur + 0.15) out.push([cur, winEnd]);
+  return out;
 }
 
 /**
@@ -90,28 +125,33 @@ export function compileYapTrialReels(
       const a1 = doc.tracks.find((t) => t.id === "A1_LIVE")!;
       const s1 = doc.tracks.find((t) => t.id === "S1_SUBS");
 
-      // Build clean sub-segments excluding internalTrimRangesSec
+      // Build clean ordered sub-segments: supports non-linear keptSpans (cold-open reorder) + silence/editorial trims
       const trims = [...yap.internalTrimRangesSec].sort((a, b) => a[0] - b[0]);
-      const spans: Array<[number, number]> = [];
-      let cur = yap.inSec;
-      for (const [t0, t1] of trims) {
-        if (t0 > cur) spans.push([cur, Math.min(t0, yap.outSec)]);
-        cur = Math.max(cur, t1);
-      }
-      if (yap.outSec > cur) spans.push([cur, yap.outSec]);
+      const baseWindows: Array<[number, number]> = yap.keptSpans?.length
+        ? yap.keptSpans.filter(([k0, k1]) => k1 > k0 + 0.25)
+        : [[yap.inSec, yap.outSec]];
+      const spans: Array<[number, number]> = baseWindows.flatMap(([w0, w1]) => subtractTrimsFromWindow(w0, w1, trims));
 
       const isStaticTalking = !asset.cleanShots.some((sh) => sh.motionClass === "forward_walk");
       const words = (asset.transcriptWords ?? []).filter((w) => w.word?.trim());
-      const cutaways = collectScenicCutaways(index, asset.assetId);
+      const cutaways = collectScenicCutaways(index, asset.assetId, yap.brollAssetIds);
+
+      const style = yap.yapStyle;
+      const initialFaceHoldF = Math.round((style === "visual_overlay" ? 2.5 : style === "walking_candid" ? 4.5 : 3.5) * fps);
+      const spacingF = Math.round((style === "visual_overlay" ? 3.5 : style === "walking_candid" ? 11.0 : 6.0) * fps);
+      const tailKeepFaceF = Math.round((style === "visual_overlay" ? 1.2 : style === "walking_candid" ? 2.0 : 1.5) * fps);
+      const cutMaxDurF = Math.round((style === "visual_overlay" ? 2.2 : style === "walking_candid" ? 2.0 : 2.5) * fps);
 
       let tlCursorF = 0;
       let phraseIdx = 0;
       let cutawayIdx = 0;
-      let lastCutawayEndF = Math.round(3.5 * fps); // Keep opening 3.5s on David's face
+      let lastCutawayEndF = initialFaceHoldF;
+      const spanStartFrames: number[] = [];
 
       spans.forEach(([s0, s1Sec], segIdx) => {
         const durF = Math.round(s1Sec * fps) - Math.round(s0 * fps);
         if (durF <= 0) return;
+        spanStartFrames.push(tlCursorF);
         const trimF = Math.round(s0 * fps);
         const punchScale = segIdx % 2 === 1 ? 1.1 : 1.0;
         const clipId = `v1_${yap.yapId}_${segIdx}`;
@@ -191,16 +231,15 @@ export function compileYapTrialReels(
           flushChunk();
         }
 
-        // Insert 2.4s scenic B-roll cutaways on V2_OVERLAY at splice boundaries AND intra-span every ~6s
+        // Insert visual-proof / scenic B-roll cutaways on V2_OVERLAY (cadence tuned by yapStyle)
         if (v2 && cutaways.length > 0 && durF >= Math.round(2.0 * fps)) {
           const spanEndF = tlCursorF + durF;
-          const tailKeepFaceF = Math.round(1.5 * fps);
-          const spacingF = Math.round(6.0 * fps);
-          const minCutF = Math.round(2.0 * fps);
+          const minCutF = Math.round(1.8 * fps);
+          const minGapAfterPrevF = style === "visual_overlay" ? Math.round(2.2 * fps) : Math.round(3.5 * fps);
           let nextCutStartF =
-            segIdx > 0 && tlCursorF >= lastCutawayEndF + Math.round(3.5 * fps)
+            segIdx > 0 && tlCursorF >= lastCutawayEndF + minGapAfterPrevF
               ? Math.max(0, tlCursorF - Math.min(6, Math.floor(minCutF * 0.2)))
-              : Math.max(tlCursorF + Math.round(3.5 * fps), lastCutawayEndF + Math.round(3.5 * fps));
+              : Math.max(tlCursorF + initialFaceHoldF, lastCutawayEndF + minGapAfterPrevF);
 
           while (nextCutStartF + minCutF <= spanEndF - tailKeepFaceF) {
             const pick = cutaways[cutawayIdx % cutaways.length];
@@ -219,7 +258,7 @@ export function compileYapTrialReels(
             }
             const availF = Math.max(15, Math.round((Math.min(pick.shot.cleanOutSec, pick.asset.durationSec) - pick.shot.cleanInSec) * fps));
             const maxHereF = Math.max(minCutF, spanEndF - tailKeepFaceF - nextCutStartF);
-            const cutDurF = Math.min(availF, Math.min(maxHereF, Math.round(2.5 * fps)));
+            const cutDurF = Math.min(availF, Math.min(maxHereF, cutMaxDurF));
             v2.items.push({
               id: `v2_broll_${yap.yapId}_${cutawayIdx}`,
               trackId: "V2_OVERLAY",
@@ -230,10 +269,11 @@ export function compileYapTrialReels(
               trimBeforeFrames: Math.round(pick.shot.cleanInSec * fps),
               playbackRate: 1,
               transform: { scale: 1, xPct: 0, yPct: 0 },
-              whySelected:
-                segIdx > 0 && nextCutStartF <= tlCursorF
+              whySelected: pick.isPreferred
+                ? "Topic-matched visual proof cutaway (Stage C brollAssetIds)"
+                : segIdx > 0 && nextCutStartF <= tlCursorF
                   ? "Scenic B-roll cutaway over Yap jump cut"
-                  : "Intra-span scenic B-roll cutaway (~6s rhythm)",
+                  : `Intra-span B-roll cutaway (${style ?? "default"} rhythm)`,
             });
             lastCutawayEndF = nextCutStartF + cutDurF;
             nextCutStartF = lastCutawayEndF + spacingF;
@@ -270,6 +310,31 @@ export function compileYapTrialReels(
           animation: "fade_track_wide",
           typography: { fontFamily: "Avenir Next", headlineSizePx: 42, yPercent: 22, colorHex: "#F8F6F0", opacity: 0.96 },
           label: `Hook: ${headline.slice(0, 32)}`,
+        });
+      }
+
+      // Optional V3_TITLES narrative bridge cards when splicing two thoughts without VO
+      if (v3 && v1.items.length > 0 && yap.bridgeTitles?.length) {
+        yap.bridgeTitles.forEach((bt, bi) => {
+          const bStart = spanStartFrames[bt.atSpanIndex];
+          if (bStart === undefined || bStart >= tlCursorF - 6) return;
+          const targetClip = v1.items[Math.min(bt.atSpanIndex, v1.items.length - 1)];
+          const bDur = Math.min(Math.round(2.2 * fps), Math.max(18, tlCursorF - bStart));
+          v3.items.push({
+            id: `v3_yap_bridge_${yap.yapId}_${bi}`,
+            trackId: "V3_TITLES",
+            type: "depth_title",
+            targetVideoClipId: targetClip.id,
+            startFrame: bStart,
+            durationInFrames: bDur,
+            maskMode: "none",
+            depthCutoff: 0.5,
+            depthFeather: 0.04,
+            headline: bt.text.trim().slice(0, 72),
+            animation: "fade_track_wide",
+            typography: { fontFamily: "Avenir Next", headlineSizePx: 38, yPercent: 32, colorHex: "#F8F6F0", opacity: 0.96 },
+            label: `Bridge: ${bt.text.trim().slice(0, 32)}`,
+          });
         });
       }
 

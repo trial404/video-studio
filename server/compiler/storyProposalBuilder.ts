@@ -523,7 +523,10 @@ export function populateStoryTimeline(params: {
       }
       curF += durationInFrames;
     }
+    // @susi.ritter Day Recaps run pure VO over one continuous music bed (no jumping ambient field noise across 1.5-2.5s cuts)
+  if (auditStory?.category !== "day_recap") {
     attachHarvestedAmbienceBed({ doc, idx, durationFrames: curF, fps, gainDb: -25, itemId: "a4_story_amb" });
+  }
     return { liveBreakoutWindows, endFrame: curF };
   }
 
@@ -610,7 +613,10 @@ export function populateStoryTimeline(params: {
     appendBrollSpan(totF);
   }
 
-  attachHarvestedAmbienceBed({ doc, idx, durationFrames: curF, fps, gainDb: -25, itemId: "a4_story_amb" });
+  // @susi.ritter Day Recaps run pure VO over one continuous music bed (no jumping ambient field noise across 1.5-2.5s cuts)
+  if (auditStory?.category !== "day_recap") {
+    attachHarvestedAmbienceBed({ doc, idx, durationFrames: curF, fps, gainDb: -25, itemId: "a4_story_amb" });
+  }
 
   if (v3 && v1.items.length > 0 && auditStory?.hookHeadline) {
     const headline = auditStory.hookHeadline.trim().slice(0, 72);

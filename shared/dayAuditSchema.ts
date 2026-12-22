@@ -58,6 +58,7 @@ export const EmergentStoryConceptSchema = z.object({
   ]),
   scriptEngine: z
     .enum([
+      "day_recap_susi",
       "day_recap_mary",
       "engine_a_escalation",
       "engine_b_deadpan_satire",
@@ -92,6 +93,24 @@ export const EmergentStoryConceptSchema = z.object({
 });
 export type EmergentStoryConcept = z.infer<typeof EmergentStoryConceptSchema>;
 
+export const YapArchetypeSchema = z.enum([
+  "strong_take",
+  "strong_take_education",
+  "small_epiphany",
+  "humor_scenario",
+  "story_time",
+]);
+export type YapArchetype = z.infer<typeof YapArchetypeSchema>;
+
+export const YapStyleSchema = z.enum(["walking_candid", "visual_overlay"]);
+export type YapStyle = z.infer<typeof YapStyleSchema>;
+
+export const YapBridgeTitleSchema = z.object({
+  atSpanIndex: z.number().int().nonnegative(),
+  text: z.string().min(1).max(72),
+});
+export type YapBridgeTitle = z.infer<typeof YapBridgeTitleSchema>;
+
 export const AuditedYapSchema = z.object({
   yapId: z.string().min(1),
   assetId: z.string().min(1),
@@ -102,6 +121,12 @@ export const AuditedYapSchema = z.object({
   hookLine: z.string().min(1),
   corePoint: z.string().default(""),
   reason: z.string().default(""),
+  yapArchetype: YapArchetypeSchema.optional(),
+  yapStyle: YapStyleSchema.optional(),
+  dropSpans: z.array(z.tuple([z.number().nonnegative(), z.number().positive()])).optional(),
+  keptSpans: z.array(z.tuple([z.number().nonnegative(), z.number().positive()])).optional(),
+  brollAssetIds: z.array(z.string().min(1)).optional(),
+  bridgeTitles: z.array(YapBridgeTitleSchema).optional(),
 });
 export type AuditedYap = z.infer<typeof AuditedYapSchema>;
 

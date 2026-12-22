@@ -1034,4 +1034,123 @@ describe("Spec #02 — Deterministic Proposal Identity, Tab 1/2/3 Sync & Effects
     expect(refMatch.matchedSlots).toBe(0);
     expect(refMatch.sampleThumbs).toHaveLength(0);
   });
+
+  it("Test 11: @orenmeetsworld editorial Yap cutting (dropSpans, keptSpans cold-open, brollAssetIds, bridgeTitles) & @susi.ritter day_recap_susi clean audio", async () => {
+    const { dayDir } = setupSyntheticDayFixture();
+    writeDayAudit(dayDir, {
+      dayFolder: dayDir,
+      auditedByModel: "antigravity-neon",
+      daySummary: "Audit testing editorial yap sculpting and susi recap.",
+      keyMoments: ["Ridge"],
+      emergentStories: [
+        {
+          conceptId: "susi_recap_01",
+          category: "day_recap",
+          scriptEngine: "day_recap_susi",
+          title: "Day 4 Recap",
+          hookHeadline: "Snow on my tent at freezing.",
+          formatHint: "vo_only",
+          estimatedSec: 12,
+          rationale: "@susi.ritter chronological exposition",
+          draftOutlineOrScript: "Day four started with snow on my tent and a long drop into the valley.",
+          beatSheet: [
+            {
+              beatIndex: 0,
+              refBeatRole: "Morning tent opener",
+              durationSec: 6.0,
+              mode: "vo",
+              visualStrategy: "b_plot_roadmap",
+              lineOrQuote: "Snow on my tent",
+              assetIds: ["IMG_0001", "IMG_0002"],
+            },
+            {
+              beatIndex: 1,
+              refBeatRole: "Valley drop",
+              durationSec: 6.0,
+              mode: "vo",
+              visualStrategy: "b_plot_roadmap",
+              lineOrQuote: "Long drop into the valley",
+              assetIds: ["IMG_0003"],
+            },
+          ],
+          sourceAssetIds: ["IMG_0001", "IMG_0002", "IMG_0003"],
+        },
+      ],
+      rankedYaps: [
+        {
+          yapId: "IMG_0010_yap_01",
+          assetId: "IMG_0010",
+          inSec: 0.8,
+          outSec: 17.5,
+          rank: 1,
+          liveAudioWatchability: 4.6,
+          hookLine: "Instant coffee isn't coffee.",
+          corePoint: "Ditching instant coffee for caffeine pills.",
+          yapArchetype: "strong_take",
+          yapStyle: "visual_overlay",
+          dropSpans: [[5.5, 8.5]],
+          brollAssetIds: ["IMG_0003"],
+          bridgeTitles: [{ atSpanIndex: 1, text: "Here's the actual fix" }],
+        },
+      ],
+      refRecommendations: [],
+    });
+
+    // 1. Editorial dropSpans + topic-matched brollAssetIds + V3 bridge title
+    const board = discoverDay(dayDir);
+    expect(board.minedYaps[0].yapArchetype).toBe("strong_take");
+    expect(board.minedYaps[0].yapStyle).toBe("visual_overlay");
+    expect(board.minedYaps[0].cutDeadAirSec).toBeGreaterThanOrEqual(2.9);
+
+    const openedYap = await openDiscoveredProposalInEditor({
+      dir: dayDir,
+      kind: "yap",
+      yapId: "IMG_0010_yap_01",
+    });
+    const yapV1 = openedYap.project.tracks.find((t) => t.id === "V1_MAIN")!;
+    const yapV2 = openedYap.project.tracks.find((t) => t.id === "V2_OVERLAY")!;
+    const yapV3 = openedYap.project.tracks.find((t) => t.id === "V3_TITLES")!;
+    expect(yapV1.items.length).toBeGreaterThanOrEqual(2);
+    expect(yapV2.items.length).toBeGreaterThanOrEqual(1);
+    expect(yapV2.items[0].type === "video" ? yapV2.items[0].assetId : "").toBe("IMG_0003");
+    expect(yapV3.items.some((it) => it.type === "depth_title" && it.headline === "Here's the actual fix")).toBe(true);
+
+    // 2. Non-linear keptSpans cold-open reorder (pull late 14.0-17.0s punchline to 0:00 before 1.0-12.0s body)
+    const { compileYapTrialReels } = await import("../../server/compiler/yapMinerCompiler");
+    const idxDoc = JSON.parse(fs.readFileSync(path.join(dayDir, "cache", "clip_index.json"), "utf8"));
+    idxDoc.assets.IMG_0010.yapCandidates = [
+      {
+        yapId: "IMG_0010_yap_cold",
+        assetId: "IMG_0010",
+        inSec: 1.0,
+        outSec: 17.0,
+        hookLine: "Late hook pulled first.",
+        corePoint: "Cold open reorder",
+        internalTrimRangesSec: [],
+        windContaminated: false,
+        yapArchetype: "humor_scenario",
+        yapStyle: "walking_candid",
+        keptSpans: [
+          [14.0, 17.0],
+          [1.0, 12.0],
+        ],
+      },
+    ];
+    const coldRes = compileYapTrialReels(dayDir, path.join(dayDir, "cache", "cold_out"), idxDoc, 30)[0];
+    const coldV1 = coldRes.project.tracks.find((t) => t.id === "V1_MAIN")!;
+    expect(coldV1.items.length).toBe(2);
+    if (coldV1.items[0].type === "video" && coldV1.items[1].type === "video") {
+      expect(coldV1.items[0].trimBeforeFrames).toBe(Math.round(14.0 * 30));
+      expect(coldV1.items[1].trimBeforeFrames).toBe(Math.round(1.0 * 30));
+    }
+
+    // 3. @susi.ritter day_recap_susi skips A4_SFX ambient noise bed
+    const openedRecap = await openDiscoveredProposalInEditor({
+      dir: dayDir,
+      kind: "emergent_story",
+      storyId: "susi_recap_01",
+    });
+    const recapA4 = openedRecap.project.tracks.find((t) => t.id === "A4_SFX")!;
+    expect(recapA4.items).toHaveLength(0);
+  });
 });
