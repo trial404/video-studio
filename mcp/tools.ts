@@ -1495,24 +1495,130 @@ export const STUDIO_TOOLS: StudioToolDef<any>[] = [
   defineTool({
     name: "studio_commit_media_index",
     description:
-      "Validates and commits Stage-B visual semantics, visualPeakSec, visualTier, and surgical overrides into <dayFolder>/cache/clip_index.json.",
+      "Validates and commits Stage-B full-clip AI grid audit updates (cleanInSec/cleanOutSec hero windows, visualPeakSec, visualTier, shotScale, description, keywords, discardZones) into <dayFolder>/cache/clip_index.json (stageBCommitted=true) and syncs data/library.db.",
     inputShape: {
       dayFolder: z.string().min(1),
-      clipIndex: z.record(z.unknown()),
+      clipIndex: z.record(z.unknown()).optional(),
+      updates: z
+        .array(
+          z.object({
+            assetId: z.string().min(1),
+            selectId: z.string().optional(),
+            visualTier: z.enum(["HERO", "USABLE", "SKIP_FILLER"]).optional(),
+            shotScale: z.enum(["tight_detail", "pov_walk", "medium_subject", "wide_scale"]).optional(),
+            hasTalkingFace: z.boolean().optional(),
+            hasVisibleWater: z.boolean().optional(),
+            isWalkingShot: z.boolean().optional(),
+            cleanInSec: z.number().nonnegative().optional(),
+            cleanOutSec: z.number().nonnegative().optional(),
+            visualPeakSec: z.number().nonnegative().optional(),
+            description: z.string().optional(),
+            keywords: z.array(z.string()).optional(),
+            discardZones: z
+              .array(z.object({ startSec: z.number().nonnegative(), endSec: z.number().nonnegative(), reason: z.string() }))
+              .optional(),
+          })
+        )
+        .optional(),
     },
     execute: async (args) => {
+      const outPath = path.join(args.dayFolder, "cache", "clip_index.json");
+      let baseIndex: Record<string, unknown>;
+      if (args.clipIndex) {
+        baseIndex = { ...args.clipIndex };
+      } else {
+        if (!fs.existsSync(outPath)) {
+          throw new Error(`clip_index.json not found at ${outPath}. Run studio_scan_media first.`);
+        }
+        baseIndex = JSON.parse(fs.readFileSync(outPath, "utf-8")) as Record<string, unknown>;
+      }
+
       const parsed = DayClipIndexSchema.parse({
-        ...args.clipIndex,
+        ...baseIndex,
         dayFolder: args.dayFolder,
         stageBCommitted: true,
       });
-      const outPath = path.join(args.dayFolder, "cache", "clip_index.json");
+
+      let updatedAssets = 0;
+      if (args.updates?.length) {
+        for (const upd of args.updates) {
+          const asset = parsed.assets[upd.assetId];
+          if (!asset) continue;
+          const targetShot =
+            (upd.selectId ? asset.cleanShots.find((s) => s.selectId === upd.selectId) : undefined) ??
+            asset.cleanShots[0];
+          if (targetShot) {
+            if (upd.visualTier) {
+              targetShot.visualTier = upd.visualTier;
+              targetShot.cinematicScore =
+                upd.visualTier === "HERO" ? 90 : upd.visualTier === "USABLE" ? 68 : 20;
+            }
+            if (upd.shotScale) targetShot.shotScale = upd.shotScale;
+            if (typeof upd.hasTalkingFace === "boolean") {
+              targetShot.hasTalkingFace = upd.hasTalkingFace;
+              if (upd.hasTalkingFace) {
+                targetShot.confidenceFlag = "CONFIRMED_TALKING_CLIP";
+                asset.confidenceFlag = "CONFIRMED_TALKING_CLIP";
+              } else if (asset.confidenceFlag !== "MIXED_SPEECH_AND_BROLL") {
+                targetShot.confidenceFlag = "CONFIRMED_SCENIC_BROLL";
+              }
+            }
+            if (typeof upd.hasVisibleWater === "boolean") targetShot.hasVisibleWater = upd.hasVisibleWater;
+            if (typeof upd.isWalkingShot === "boolean") targetShot.isWalkingShot = upd.isWalkingShot;
+            if (typeof upd.cleanInSec === "number" && typeof upd.cleanOutSec === "number" && upd.cleanOutSec > upd.cleanInSec + 0.3) {
+              const cIn = Math.max(0, Math.min(asset.durationSec, upd.cleanInSec));
+              const cOut = Math.max(cIn + 0.3, Math.min(asset.durationSec, upd.cleanOutSec));
+              targetShot.cleanInSec = Number(cIn.toFixed(2));
+              targetShot.cleanOutSec = Number(cOut.toFixed(2));
+            }
+            if (typeof upd.visualPeakSec === "number") {
+              targetShot.visualPeakSec = Number(
+                Math.max(targetShot.cleanInSec, Math.min(targetShot.cleanOutSec, upd.visualPeakSec)).toFixed(2)
+              );
+            }
+            if (upd.description?.trim()) targetShot.description = upd.description.trim();
+            if (upd.keywords?.length) targetShot.keywords = upd.keywords.map((k) => k.trim().toLowerCase()).filter(Boolean);
+          }
+          if (upd.discardZones?.length) {
+            for (const dz of upd.discardZones) {
+              if (dz.endSec > dz.startSec + 0.1) {
+                asset.quarantinedZones.push({
+                  startSec: Number(dz.startSec.toFixed(2)),
+                  endSec: Number(dz.endSec.toFixed(2)),
+                  reason: "ai_visual_discard",
+                  confidence: 0.95,
+                  detail: dz.reason,
+                });
+              }
+            }
+          }
+          updatedAssets++;
+        }
+      }
+
       fs.mkdirSync(path.dirname(outPath), { recursive: true });
-      fs.writeFileSync(outPath, JSON.stringify(parsed, null, 2), "utf-8");
+      const tmp = `${outPath}.tmp`;
+      fs.writeFileSync(tmp, JSON.stringify(parsed, null, 2), "utf-8");
+      fs.renameSync(tmp, outPath);
+
+      try {
+        await runPythonJob({
+          script: "media_brain.py",
+          subcommand: "sync",
+          args: { roots: [args.dayFolder] },
+          jobType: "search-library",
+          projectId: path.basename(args.dayFolder),
+          suppressBroadcast: true,
+        });
+      } catch {
+        // non-fatal if SQLite brain is temporarily locked
+      }
+
       return {
         ok: true,
         clipIndexPath: outPath,
         assetCount: Object.keys(parsed.assets).length,
+        updatedAssets,
         stageBCommitted: true,
       };
     },

@@ -634,6 +634,21 @@ describe("Phase 2 DayAudit contract, token ledger & no-silent-Codex guard", () =
       expect(() => writeDayAudit(tmpDir, tweaked, { requireSlotVerification: true, recordLedger: false })).toThrow(
         /SLOT_VERIFICATION_REQUIRED/
       );
+
+      // 6. When clip_index.json exists with stageBCommitted=false -> throws STAGE_B_GRID_AUDIT_REQUIRED
+      const idxPath = path.join(tmpDir, "cache", "clip_index.json");
+      fs.writeFileSync(
+        idxPath,
+        JSON.stringify({ schemaVersion: 1, dayFolder: tmpDir, scannedAt: new Date().toISOString(), stageBCommitted: false, assets: {} })
+      );
+      expect(() => writeDayAudit(tmpDir, baseAudit, { requireSlotVerification: true, recordLedger: false })).toThrow(
+        /STAGE_B_GRID_AUDIT_REQUIRED/
+      );
+      fs.writeFileSync(
+        idxPath,
+        JSON.stringify({ schemaVersion: 1, dayFolder: tmpDir, scannedAt: new Date().toISOString(), stageBCommitted: true, assets: {} })
+      );
+      expect(writeDayAudit(tmpDir, baseAudit, { requireSlotVerification: true, recordLedger: false }).audit.refRecommendations[0].verification?.physicsPass).toBe(true);
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }

@@ -670,7 +670,7 @@ export function discoverDay(dir: string, opts?: { skipProjectOverlay?: boolean }
   }
 
   const board: DayDiscoveryBoard = {
-    dayFolder: dir, dayName, indexed: true, stageBCommitted: Boolean(idx.stageBCommitted || dayAudit),
+    dayFolder: dir, dayName, indexed: true, stageBCommitted: Boolean(idx.stageBCommitted),
     rawClipCount, stillCount, cleanSubShotCount, talkingClipCount, transcriptSummary, layer1Warnings,
     handoffReport, dayAudit, dayMemory, shippedStoryThemes, chronologicalStrip, tokenLedger, dailiesManifest, atomStats,
     referenceMatches, minedYaps, storyPackages,

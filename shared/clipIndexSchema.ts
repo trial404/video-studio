@@ -10,6 +10,7 @@ export const QuarantineReasonSchema = z.enum([
   "subject_frame_exit",
   "wrist_flip_blur",
   "pinch_zoom_stutter",
+  "ai_visual_discard",
 ]);
 export type QuarantineReason = z.infer<typeof QuarantineReasonSchema>;
 

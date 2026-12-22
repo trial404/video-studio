@@ -170,6 +170,22 @@ export function writeDayAudit(
   }
 
   if (opts?.requireSlotVerification === true) {
+    const clipIdxPath = path.join(dir, "cache", "clip_index.json");
+    if (fs.existsSync(clipIdxPath)) {
+      let clipIdxStageB = false;
+      try {
+        const rawIdx = JSON.parse(fs.readFileSync(clipIdxPath, "utf-8")) as { stageBCommitted?: boolean };
+        clipIdxStageB = Boolean(rawIdx.stageBCommitted);
+      } catch {
+        clipIdxStageB = false;
+      }
+      if (!clipIdxStageB) {
+        throw new Error(
+          `STAGE_B_GRID_AUDIT_REQUIRED: ${dir} has clip_index.json with stageBCommitted=false (full-clip AI visual grid audit not committed). Audit 100% of cache/grids/*.jpg via batched subagents and commit via studio_commit_media_index before calling studio_commit_day_audit.`
+        );
+      }
+    }
+
     const verifyDir = path.join(dir, "cache", "audit_verify");
     for (const rec of parsed.refRecommendations) {
       if (!rec.recommended || !rec.slotOverrides || rec.slotOverrides.length === 0) continue;

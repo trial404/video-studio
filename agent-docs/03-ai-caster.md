@@ -41,13 +41,20 @@ External AI clients (Antigravity, Codex, Claude) see **strictly these 14 tools**
 - **No silent paid/Codex fallback.** `server/agentRunner.ts` must never silently invoke Codex without explicit provider opt-in.
 - **Model pricing rule:** Never hardcode deprecated `gemini-2.5-flash`; use `gemini-4-hydrogen` (`thinking: "low"`, Batch/Flex API) for bulk cloud media tagging.
 
-## Fail-Loud Media Inspection & Verification Gate (`verify_audit_slots.py`)
-- **Fail-Loud `TOOL_MEDIA_UNAVAILABLE`:** Never read `>1` `.mp4` in parallel via `read_file`. If any media read returns `omitted: unavailable` or drops frames, halt immediately and report `TOOL_MEDIA_UNAVAILABLE: <path>` rather than casting from text notes or cut timestamps.
-- **Mandatory Local High-FPS Slot & Speech Gate:** Before calling `studio_commit_day_audit` or `POST /api/discover-day/audit`, run:
-  1. `.venv/bin/python python/verify_audit_slots.py verify --json-args '{"dayFolder":"...","refId":"...","slots":[...]}'` -> produces `cache/audit_verify/<refId>_verify.jpg` (6 boundary frames/slot + amber `WARN` badges) and `<refId>_verify.json` (`slotsHash`, `physicsPass`).
-  2. `.venv/bin/python python/verify_audit_slots.py verify-speech --json-args '{"dayFolder":"...","extractWav":true,"yaps":[...],"quotes":[...]}'` -> produces `cache/audit_verify/speech_verify.jpg`, `speech_verify.json` (`quotesHash`, phoneme-clip checks), and `16kHz` `.wav` slices for listening.
-- **Visually inspect `<refId>_verify.jpg` (and `speech_verify.jpg` / `.wav`)** via `read_file` before committing; `writeDayAudit(..., { requireSlotVerification: true })` rejects missing/stale `slotsHash` or `quotesHash` with HTTP 422.
-- *(Why: `1 fps` `.mp4` reads and silent parallel media drops previously allowed unviewed timestamps, finger-over-lens cuts, and mid-word clips into `day_audit.json`.)*
+## Canonical 3-Step Visual Audit & Casting Pipeline (1 Path — Zero `.mp4` `read_file` Blindness)
+1. **Step 1 — Local M1 Scan (`studio_scan_media`, 0 tokens):** Builds `cache/clip_index.json` + one 16-frame timestamped `.jpg` contact grid per clip (`cache/grids/<assetId>_s01.jpg`). Leaves `stageBCommitted: false`.
+2. **Step 2 — 100% Full-Clip AI Grid Audit (`studio_commit_media_index`, REQUIRED before casting):**
+   - Never rely on `.mp4` `read_file` (1 fps downsampling + parallel drops) or ~3.75m Dailies slices to audit a day.
+   - Fan out parallel Antigravity subagents (`~10` `.jpg` grids per subagent) across **100% of `cache/grids/*.jpg`**, passing each subagent its clips' Whisper transcripts + Python motion/quarantine metadata.
+   - Each subagent inspects every clip end-to-end and outputs real visual descriptions, keywords, `HERO`/`USABLE`/`SKIP_FILLER` ratings, clean `[cleanInSec, cleanOutSec]` hero windows, and `discardZones` (AI decides what is ugly/shaky/boring, not Python!).
+   - Commit via `studio_commit_media_index({ dayFolder, updates })` -> sets `stageBCommitted: true` and syncs `data/library.db` (`visual_vetted = 1`).
+3. **Step 3 — Casting & High-FPS Boundary Verification (`verify_audit_slots.py` -> `studio_commit_day_audit`):**
+   - **Fail-Loud `TOOL_MEDIA_UNAVAILABLE`:** Never read `>1` `.mp4` in parallel via `read_file`. If any media read returns `omitted: unavailable`, halt immediately and report `TOOL_MEDIA_UNAVAILABLE: <path>`.
+   - Before calling `studio_commit_day_audit` or `POST /api/discover-day/audit`, run:
+     1. `.venv/bin/python python/verify_audit_slots.py verify --json-args '{"dayFolder":"...","refId":"...","slots":[...]}'` -> produces `cache/audit_verify/<refId>_verify.jpg` (6 boundary frames/slot + amber `WARN` badges) and `<refId>_verify.json` (`slotsHash`, `physicsPass`).
+     2. `.venv/bin/python python/verify_audit_slots.py verify-speech --json-args '{"dayFolder":"...","extractWav":true,"yaps":[...],"quotes":[...]}'` -> produces `cache/audit_verify/speech_verify.jpg`, `speech_verify.json` (`quotesHash`, phoneme-clip checks), and `16kHz` `.wav` slices for listening.
+   - **Visually inspect `<refId>_verify.jpg` (and `speech_verify.jpg` / `.wav`)** via `read_file` before committing; `writeDayAudit(..., { requireSlotVerification: true })` enforces `STAGE_B_GRID_AUDIT_REQUIRED`, `slotsHash`, and `quotesHash` (HTTP 422 on any missing/stale proof).
+   - *(Why: Skipping Step 2 left 80/80 grids unread and forced casting from Python placeholder labels + 1 fps `.mp4` drops.)*
 
 ## Section 3 Spoken VO Provenance & Cross-Day Dedupe
 - Ground every spoken `emergentStories[*]` draft and `beatSheet` on [spoken_vo_anchors.md](./spoken_vo_anchors.md) (David's verbatim Day 2 & Day 3 steered VOs) plus locked Vault narrative transcripts (`anchorRefId`) — never written essay prose (`Writer_Voice_Model.md`).
