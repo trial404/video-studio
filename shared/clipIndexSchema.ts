@@ -95,6 +95,17 @@ export const CleanShotSchema = z.object({
   focalY: z.number().min(0).max(1).optional(),
   topThirdBrightness: z.enum(["dark", "medium", "bright_fog_sky"]).optional(),
   visualTier: z.enum(["HERO", "USABLE", "SKIP_FILLER"]).optional(),
+  spatialFeel: z.enum([
+    "wide_expanse",
+    "telephoto_compressed",
+    "human_tiny_in_vastness",
+    "intimate_macro",
+    "walking_selfie",
+    "forest_canopy",
+    "water_detail",
+    "other",
+  ]).optional(),
+  humanNote: z.string().optional(),
   junkReason: z.enum([
     "accidental_ground_plane",
     "lens_blocked_or_dark",

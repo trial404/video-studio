@@ -101,12 +101,16 @@ export const RefSlotVerificationSchema = z.object({
   stripPath: z.string().min(1),
   physicsPass: z.boolean(),
   warningCount: z.number().int().nonnegative().default(0),
+  pairedRefFrames: z.boolean().optional(),
+  criticReviewed: z.boolean().optional(),
+  criticSwaps: z.number().int().nonnegative().optional(),
 });
 export type RefSlotVerification = z.infer<typeof RefSlotVerificationSchema>;
 
 export const AuditedRefRecommendationSchema = z.object({
   refId: z.string().min(1),
   recommended: z.boolean(),
+  partialCast: z.boolean().optional(),
   fitScore: z.number().min(0).max(100),
   physicsCompatible: z.boolean(),
   reason: z.string().default(""),
@@ -116,16 +120,20 @@ export const AuditedRefRecommendationSchema = z.object({
     .array(
       z.object({
         slotIndex: z.number().int().nonnegative(),
-        selectId: z.string().min(1),
-        assetId: z.string().min(1),
+        selectId: z.string().default(""),
+        assetId: z.string().default(""),
+        unfilled: z.boolean().optional(),
         proxyPath: z.string().min(1).optional(),
         sourceDayFolder: z.string().min(1).optional(),
-        sourceInSec: z.number().nonnegative(),
-        sourceOutSec: z.number().nonnegative(),
+        sourceInSec: z.number().nonnegative().default(0),
+        sourceOutSec: z.number().nonnegative().default(0),
         startSec: z.number().nonnegative().optional(),
         durationSec: z.number().positive().optional(),
         roleLabel: z.string().optional(),
         reason: z.string().optional(),
+        whyPicked: z.string().optional(),
+        whyLeftBlank: z.string().optional(),
+        criticNote: z.string().optional(),
         alternates: z
           .array(
             z.object({
@@ -157,11 +165,15 @@ function fnv1aHex(canonical: string): string {
 
 export function computeRefSlotsHash(
   refId: string,
-  slots: Array<{ slotIndex: number; assetId: string; sourceInSec: number; sourceOutSec: number }>
+  slots: Array<{ slotIndex: number; assetId?: string; unfilled?: boolean; sourceInSec?: number; sourceOutSec?: number }>
 ): string {
   const ordered = [...slots].sort((a, b) => a.slotIndex - b.slotIndex);
   const body = ordered
-    .map((s) => `${s.slotIndex}:${s.assetId}:${Math.round(s.sourceInSec * 1000)}:${Math.round(s.sourceOutSec * 1000)}`)
+    .map((s) =>
+      s.unfilled || !s.assetId
+        ? `${s.slotIndex}:BLANK:0:0`
+        : `${s.slotIndex}:${s.assetId}:${Math.round((s.sourceInSec ?? 0) * 1000)}:${Math.round((s.sourceOutSec ?? 0) * 1000)}`
+    )
     .join(";");
   return fnv1aHex(`${refId}|${body}`);
 }

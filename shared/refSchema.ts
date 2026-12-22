@@ -69,6 +69,16 @@ export const ReferenceHumanSpecSchema = z.object({
 });
 export type ReferenceHumanSpec = z.infer<typeof ReferenceHumanSpecSchema>;
 
+export const RefSlotSpecSchema = z.object({
+  slotIndex: z.number().int().nonnegative(),
+  visualIntent: z.string().default(""),
+  mustHave: z.string().default(""),
+  rejectIf: z.string().default(""),
+  updatedBy: z.enum(["ai", "human"]).default("ai"),
+  updatedAt: z.string().optional(),
+});
+export type RefSlotSpec = z.infer<typeof RefSlotSpecSchema>;
+
 export const ReferenceCardSchema = z.object({
   refId: z.string().min(1),
   createdAt: z.string(),
@@ -82,6 +92,7 @@ export const ReferenceCardSchema = z.object({
   formatEngine: FormatEngineSchema.optional(),
   audioContract: AudioContractSchema.optional(),
   humanSpec: ReferenceHumanSpecSchema.optional(),
+  slotSpecs: z.array(RefSlotSpecSchema).optional(),
   transcript: z.string().optional(),
   inSec: z.number().nonnegative(),
   outSec: z.number().positive(),
